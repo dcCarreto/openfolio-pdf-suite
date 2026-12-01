@@ -114,3 +114,12 @@ def test_stamps_saved_in_the_old_format_are_kept(tmp_path):
     assert [(s.name, s.text) for s in library.list_stamps()] == [("Revisado/2024", "REVISADO"), ("Simples", "SIMPLES")]
     library.add_stamp("Novo", "NOVO")  # passa tudo para o formato novo
     assert [s.name for s in StampLibrary(settings).list_stamps()] == ["Novo", "Revisado/2024", "Simples"]
+
+
+def test_frameless_stamp_survives_a_restart(tmp_path):
+    path = str(tmp_path / "settings.ini")
+    StampLibrary(QSettings(path, QSettings.Format.IniFormat)).add_stamp("Marca", "✔", framed=False)
+    StampLibrary(QSettings(path, QSettings.Format.IniFormat)).add_stamp("Aprovado", "OK")
+
+    stamps = StampLibrary(QSettings(path, QSettings.Format.IniFormat)).list_stamps()
+    assert [(s.name, s.framed) for s in stamps] == [("Aprovado", True), ("Marca", False)]

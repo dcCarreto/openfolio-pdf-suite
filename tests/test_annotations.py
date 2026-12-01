@@ -237,8 +237,8 @@ def test_dragged_stamp_grows_from_the_click_without_distorting():
             ((-80, -80), (-20, 220, 300, 300)),
         ):
             end = geometry.visual_to_user(start[0] + dx, start[1] + dy)
-            position, scale = stamp_box(geometry.visual_to_user(*start), end, rotation)
-            spec = AnnotationSpec(page_index=0, kind="stamp", position=position, text="OK", rotation=rotation, scale=scale)
+            spec = AnnotationSpec(page_index=0, kind="stamp", text="OK", rotation=rotation)
+            spec.position, spec.scale = stamp_box(geometry.visual_to_user(*start), end, spec)
             assert tuple(round(v) for v in geometry.user_rect_to_visual(spec_rect(spec))) == box, (rotation, dx, dy)
 
 
@@ -253,6 +253,38 @@ def test_bigger_stamp_is_saved_with_bigger_box_and_letters(tmp_path):
     assert [float(v) for v in annotation["/Rect"]] == [50, 50, 370, 130]
     assert [float(v) for v in annotation["/AP"]["/N"].get_object()["/BBox"]] == [0, 0, 320, 80]
     assert b" 28 Tf" in annotation["/AP"]["/N"].get_object().get_data()  # a letra dobrou junto
+
+
+def test_frameless_mark_is_only_the_letter_centered_on_the_click(tmp_path):
+    # Um "X" para marcar a caixinha de um formulário: sem caixa branca nem borda, que
+    # cobririam a caixinha, e centrado no clique, do tamanho escolhido (12 pt de altura).
+    from core.annotations import stamp_centered_at
+
+    path_in, path_out = tmp_path / "doc.pdf", tmp_path / "out.pdf"
+    _make_pdf(path_in, "texto")
+    spec = AnnotationSpec(page_index=0, kind="stamp", text="X", color="000000", scale=0.3, framed=False)
+    spec.position = stamp_centered_at((100, 200), spec)
+    left, bottom, right, top = spec_rect(spec)
+    assert ((left + right) / 2, (bottom + top) / 2) == pytest.approx((100, 200))
+    assert top - bottom == pytest.approx(12) and right - left < 12
+
+    AddAnnotations().run(str(path_in), str(path_out), [spec])
+
+    annotation = _annotations_by_subtype(path_out)["/FreeText"]
+    assert float(annotation["/BS"]["/W"]) == 0
+    data = annotation["/AP"]["/N"].get_object().get_data()
+    assert b" re" not in data  # nem o fundo branco nem a borda
+    assert b" 12 Tf" in data
+
+
+def test_dragged_mark_can_be_smaller_than_a_framed_stamp():
+    from core.annotations import stamp_box
+
+    mark = AnnotationSpec(page_index=0, kind="stamp", text="X", framed=False)
+    _position, scale = stamp_box((100, 100), (100, 106), mark)
+    assert scale == pytest.approx(6 / 40)  # 6 pt de altura, a letra num checkbox pequeno
+    _position, scale = stamp_box((100, 100), (106, 106), AnnotationSpec(page_index=0, kind="stamp", text="X"))
+    assert scale == pytest.approx(0.3)  # com moldura, o texto ficaria ilegível
 
 
 def test_stamp_appearance_is_rotated_with_the_page(tmp_path, make_text_pdf):

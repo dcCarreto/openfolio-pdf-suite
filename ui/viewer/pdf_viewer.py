@@ -29,7 +29,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from core.annotations import STAMP_FONT_SIZE, AnnotationSpec, arrow_head, spec_rect, stamp_box
+from core.annotations import STAMP_FONT_SIZE, AnnotationSpec, arrow_head, spec_rect, stamp_box, stamp_centered_at
 from core.base import known_password, remember_password
 from core.document_info import DocumentNotices
 from core.form_fields import FillFormFields, FormWidget
@@ -1306,6 +1306,16 @@ class PdfViewer(QWidget):
             painter.setPen(QPen(QColor("#000000"), 1))
             painter.setBrush(color)
             painter.drawRect(rect)
+        elif spec.kind == "stamp" and not spec.framed:
+            rect = self._user_rect_to_screen(page_index, spec_rect(spec))
+            painter.setPen(color)
+            font = painter.font()
+            font.setBold(True)
+            font.setPixelSize(max(1, round(rect.height())))  # a letra da altura da caixa, como na gravada
+            painter.setFont(font)
+            baseline = rect.bottom() - 0.135 * rect.height()
+            painter.drawText(QRectF(rect.left(), baseline - rect.height(), rect.width(), rect.height()),
+                             Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignBaseline, spec.text)
         elif spec.kind == "stamp":
             rect = self._user_rect_to_screen(page_index, spec_rect(spec))
             painter.setPen(QPen(color, 2))
@@ -2384,6 +2394,8 @@ class PdfViewer(QWidget):
                 self._area_preview_base = None
                 if right - left >= 2 and top - bottom >= 2:
                     self.area_pick_state.pick(self._current_page, (left, bottom, right, top))
+                else:
+                    self.area_pick_state.pick_point(self._current_page, self._page_geometry(self._current_page), *end_pdf)
                 self._refresh_current_render()  # tira a prévia do arrasto
             return
 
@@ -2441,24 +2453,24 @@ class PdfViewer(QWidget):
         self._page_labels[0].setPixmap(preview)
 
     def _stamp_spec(self, end_pdf) -> AnnotationSpec:
-        """O carimbo do clique em `_drag_start_pdf`: no tamanho padrão, ou do tamanho do
-        arrasto até `end_pdf`, sem distorcer."""
+        """O carimbo do clique em `_drag_start_pdf`: no tamanho padrão do painel, centrado no
+        clique (a caixinha do formulário), ou do tamanho do arrasto até `end_pdf`, sem distorcer."""
         assert self._drag_start_pdf is not None
-        rotation = self._page_geometry(self._current_page).rotation
-        (x0, y0), (x1, y1) = self._drag_start_pdf, end_pdf
-        if max(abs(x1 - x0), abs(y1 - y0)) < 3:  # um clique sem arrastar: tamanho padrão
-            position, scale = self._drag_start_pdf, 1.0
-        else:
-            position, scale = stamp_box(self._drag_start_pdf, end_pdf, rotation)
-        return AnnotationSpec(
+        spec = AnnotationSpec(
             page_index=self._current_page,
             kind="stamp",
             color=self.annotation_state.active_color(),
-            position=position,
             text=self.annotation_state.stamp_text(),
-            rotation=rotation,
-            scale=scale,
+            rotation=self._page_geometry(self._current_page).rotation,
+            scale=self.annotation_state.stamp_scale(),
+            framed=self.annotation_state.stamp_framed(),
         )
+        (x0, y0), (x1, y1) = self._drag_start_pdf, end_pdf
+        if max(abs(x1 - x0), abs(y1 - y0)) < 3:  # um clique sem arrastar
+            spec.position = stamp_centered_at(self._drag_start_pdf, spec)
+        else:
+            spec.position, spec.scale = stamp_box(self._drag_start_pdf, end_pdf, spec)
+        return spec
 
     def _shape_spec(self, end_pdf) -> AnnotationSpec:
         assert self._shape_start_pdf is not None

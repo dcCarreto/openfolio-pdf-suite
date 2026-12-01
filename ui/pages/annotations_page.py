@@ -14,6 +14,7 @@ from PySide6.QtGui import QAction, QColor, QFont, QIcon, QPainter, QPen, QPixmap
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QButtonGroup,
+    QCheckBox,
     QComboBox,
     QFileDialog,
     QFrame,
@@ -26,6 +27,7 @@ from PySide6.QtWidgets import (
     QMenu,
     QPlainTextEdit,
     QPushButton,
+    QSpinBox,
     QStyle,
     QStyledItemDelegate,
     QToolButton,
@@ -63,6 +65,9 @@ from ui.viewer.viewer_icons import build_markup_icon, build_more_icon
 from ui.widgets.advanced_section import AdvancedSection
 
 _STAMP_TEXTS = ["APROVADO", "CONFIDENCIAL", "RASCUNHO", "REVISADO", "URGENTE"]
+_MARK_TEXTS = ["X", "✓"]  # marcas sem moldura, para as caixinhas de um formulário
+_MARK_COLOR = "000000"
+_STAMP_BASE_HEIGHT = 40  # a altura em pt do carimbo na escala 1 (core/annotations.py)
 
 _KIND_LABELS = {
     "Text": "Nota",
@@ -374,7 +379,23 @@ class AnnotationsPage(QWidget):
         self.stamp_combo.editTextChanged.connect(self._on_stamp_text_edited)
 
         self._stamp_library = StampLibrary()
-        self._stamp_entries: list[tuple[str, str | None, str | None] | None] = []  # (texto, cor, nome salvo)
+        # (texto, cor, nome salvo, com moldura)
+        self._stamp_entries: list[tuple[str, str | None, str | None, bool] | None] = []
+        self.stamp_framed_check = QCheckBox(tr("Com moldura"))
+        self.stamp_framed_check.setToolTip(tr("Sem moldura sai só o texto, como um X para marcar uma caixinha"))
+        self.stamp_framed_check.toggled.connect(annotation_state.set_stamp_framed)
+        self.stamp_size_label = QLabel(tr("Tamanho ao clicar"))
+        self.stamp_size_label.setObjectName("FieldLabel")
+        self.stamp_size_label.setProperty("ofRole", "field")
+        self.stamp_size_spin = QSpinBox()
+        self.stamp_size_spin.setRange(4, 320)
+        self.stamp_size_spin.setSuffix(" pt")
+        self.stamp_size_spin.setValue(_STAMP_BASE_HEIGHT)
+        self.stamp_size_spin.setToolTip(tr("A altura do carimbo posto com um clique; arrastar escolhe outro tamanho"))
+        self.stamp_size_label.setBuddy(self.stamp_size_spin)
+        self.stamp_size_spin.valueChanged.connect(
+            lambda value: annotation_state.set_stamp_scale(value / _STAMP_BASE_HEIGHT)
+        )
         self._reload_stamp_combo()
 
         self.new_stamp_name_edit = QLineEdit()
@@ -393,7 +414,13 @@ class AnnotationsPage(QWidget):
         stamp_row.addWidget(save_stamp_button)
         stamp_row.addWidget(remove_stamp_button)
         stamp_row.addStretch()
-        self._stamp_extra_widgets = [self.new_stamp_name_edit, stamp_buttons]
+        self._stamp_extra_widgets = [
+            self.stamp_framed_check,
+            self.stamp_size_label,
+            self.stamp_size_spin,
+            self.new_stamp_name_edit,
+            stamp_buttons,
+        ]
 
         annotation_state.tool_changed.connect(self._update_stamp_visibility)
         self._update_stamp_visibility()
@@ -520,6 +547,9 @@ class AnnotationsPage(QWidget):
         layout.addWidget(self.source_bar)
         layout.addWidget(self.stamp_label)
         layout.addWidget(self.stamp_combo)
+        layout.addWidget(self.stamp_framed_check)
+        layout.addWidget(self.stamp_size_label)
+        layout.addWidget(self.stamp_size_spin)
         layout.addWidget(self.new_stamp_name_edit)
         layout.addWidget(stamp_buttons)
         layout.addWidget(self.advanced)
@@ -847,7 +877,10 @@ class AnnotationsPage(QWidget):
         for text in _STAMP_TEXTS:
             label = tr(text)
             self.stamp_combo.addItem(label)
-            self._stamp_entries.append((label, None, None))
+            self._stamp_entries.append((label, None, None, True))
+        for text in _MARK_TEXTS:
+            self.stamp_combo.addItem(text)
+            self._stamp_entries.append((text, _MARK_COLOR, None, False))
 
         custom_stamps = self._stamp_library.list_stamps()
         if custom_stamps:
@@ -855,7 +888,7 @@ class AnnotationsPage(QWidget):
             self._stamp_entries.append(None)
             for stamp in custom_stamps:
                 self.stamp_combo.addItem(stamp.name)
-                self._stamp_entries.append((stamp.text, stamp.color, stamp.name))
+                self._stamp_entries.append((stamp.text, stamp.color, stamp.name, stamp.framed))
         self.stamp_combo.blockSignals(False)
 
         target_index = 0
@@ -872,8 +905,10 @@ class AnnotationsPage(QWidget):
         entry = self._stamp_entries[index]
         if entry is None:
             return
-        text, color, _name = entry
+        text, color, _name, framed = entry
         self.annotation_state.set_stamp_text(text)
+        self.stamp_framed_check.setChecked(framed)
+        self.annotation_state.set_stamp_framed(framed)  # o toggled não vem se o estado não mudou
         if color is not None:
             self.annotation_state.set_color(color)  # a barra de marcação acompanha
 
@@ -891,7 +926,9 @@ class AnnotationsPage(QWidget):
         name = self.new_stamp_name_edit.text().strip() or text
 
         try:
-            self._stamp_library.add_stamp(name, text, color=self.annotation_state.active_color())
+            self._stamp_library.add_stamp(
+                name, text, color=self.annotation_state.active_color(), framed=self.stamp_framed_check.isChecked()
+            )
         except Exception as exc:
             show_error(self, tr("Anotações"), tr("Falha ao salvar carimbo: {error}"), exc)
             return

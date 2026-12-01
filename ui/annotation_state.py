@@ -35,6 +35,8 @@ class AnnotationState(QObject):
         self._active_tool: str | None = None
         self._active_color = DEFAULT_COLOR
         self._stamp_text = DEFAULT_STAMP_TEXT
+        self._stamp_framed = True
+        self._stamp_scale = 1.0  # o tamanho do carimbo posto com um clique, sem arrastar
         self._width = DEFAULT_WIDTH
         self._pending: list["AnnotationSpec"] = []
         self._page_active = False
@@ -104,6 +106,18 @@ class AnnotationState(QObject):
 
     def set_stamp_text(self, text: str) -> None:
         self._stamp_text = text
+
+    def stamp_framed(self) -> bool:
+        return self._stamp_framed
+
+    def set_stamp_framed(self, framed: bool) -> None:
+        self._stamp_framed = framed
+
+    def stamp_scale(self) -> float:
+        return self._stamp_scale
+
+    def set_stamp_scale(self, scale: float) -> None:
+        self._stamp_scale = scale
 
     def pending(self) -> list["AnnotationSpec"]:
         return list(self._pending)

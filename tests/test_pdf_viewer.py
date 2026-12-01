@@ -533,6 +533,15 @@ def test_stamp_is_previewed_and_sized_by_the_drag(tmp_path):
     assert spec.scale == pytest.approx(1.5)  # 240 pt de arrasto num carimbo de 160 pt
     assert spec_rect(spec) == pytest.approx((20, 40, 260, 100))  # cresce do clique para baixo e à direita
 
-    viewer._on_canvas_pressed(20 * scale, 200 * scale)  # clique sem arrastar: tamanho padrão
-    viewer._on_canvas_released(20 * scale, 200 * scale)
+    viewer._on_canvas_pressed(100 * scale, 200 * scale)  # clique sem arrastar: tamanho padrão
+    viewer._on_canvas_released(100 * scale, 200 * scale)
     assert annotation_state.pending()[-1].scale == 1.0
+    left, bottom, right, top = spec_rect(annotation_state.pending()[-1])
+    assert (left + right) / 2 == pytest.approx(100)  # centrado no clique: a caixinha do formulário
+
+    annotation_state.set_stamp_scale(0.3)  # o tamanho escolhido no painel vale para cada clique
+    annotation_state.set_stamp_framed(False)
+    viewer._on_canvas_pressed(100 * scale, 200 * scale)
+    viewer._on_canvas_released(100 * scale, 200 * scale)
+    mark = annotation_state.pending()[-1]
+    assert (mark.scale, mark.framed) == (0.3, False)
