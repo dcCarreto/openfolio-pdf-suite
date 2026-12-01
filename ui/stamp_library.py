@@ -24,6 +24,7 @@ class StampDefinition:
     name: str
     text: str
     color: str = DEFAULT_STAMP_COLOR
+    framed: bool = True  # sem moldura: só a letra, como um "X" numa caixinha
 
 
 class StampLibrary:
@@ -46,18 +47,19 @@ class StampLibrary:
                         name=name,
                         text=str(self._settings.value("text", "")),
                         color=str(self._settings.value("color", DEFAULT_STAMP_COLOR)),
+                        framed=bool(self._settings.value("framed", True, type=bool)),
                     )
         finally:
             self._settings.endArray()
         return sorted(stamps.values(), key=lambda stamp: stamp.name)
 
-    def add_stamp(self, name: str, text: str, color: str = DEFAULT_STAMP_COLOR) -> None:
+    def add_stamp(self, name: str, text: str, color: str = DEFAULT_STAMP_COLOR, framed: bool = True) -> None:
         if not name:
             raise ValueError("Informe um nome para o carimbo.")
         if not text:
             raise ValueError("Informe o texto do carimbo.")
         stamps = {stamp.name: stamp for stamp in self.list_stamps()}
-        stamps[name] = StampDefinition(name=name, text=text, color=color)
+        stamps[name] = StampDefinition(name=name, text=text, color=color, framed=framed)
         self._write(list(stamps.values()))
 
     def remove_stamp(self, name: str) -> None:
@@ -73,6 +75,7 @@ class StampLibrary:
                 self._settings.setValue("name", stamp.name)
                 self._settings.setValue("text", stamp.text)
                 self._settings.setValue("color", stamp.color)
+                self._settings.setValue("framed", stamp.framed)
         finally:
             self._settings.endArray()
         self._settings.sync()

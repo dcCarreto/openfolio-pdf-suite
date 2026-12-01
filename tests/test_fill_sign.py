@@ -165,3 +165,27 @@ def test_dragging_on_the_viewer_previews_the_item_at_its_real_size(page):
         assert [item.text for item in page.items()] == ["Ana"]
     finally:
         viewer.close_document()
+
+
+def test_a_click_writes_at_the_chosen_size_without_an_area_limit(page, monkeypatch):
+    # Clicar em vez de arrastar: pede o texto e a área cresce com ele, na letra do painel,
+    # começando no clique, também numa página girada.
+    from core.fill_sign import fit_text_size
+    from core.geometry import PageGeometry
+    from ui.pages import fill_sign_page
+
+    typed = "Um nome bem comprido que não caberia numa caixinha"
+    monkeypatch.setattr(fill_sign_page.QInputDialog, "getText", lambda *args, **kwargs: (typed, True))
+    page.size_spin.setValue(10)
+    for rotation in (0, 90):
+        geometry = PageGeometry.from_boxes((0, 0, 400, 300), rotation=rotation)
+        page.area_pick_state.pick_point(0, geometry, 60, 100)
+        item = page.items()[-1]
+        left, bottom, right, top = geometry.user_rect_to_visual(item.rect)
+        assert item.text == typed
+        assert fit_text_size(typed, right - left, top - bottom) == pytest.approx(10)  # não encolheu
+        assert (left, (bottom + top) / 2) == pytest.approx(geometry.user_to_visual(60, 100))
+
+    monkeypatch.setattr(fill_sign_page.QInputDialog, "getText", lambda *args, **kwargs: ("", False))
+    page.area_pick_state.pick_point(0, geometry, 60, 100)  # cancelado: nada entra
+    assert len(page.items()) == 2

@@ -4,6 +4,16 @@ O OpenFolio PDF Suite não tem número de versão: há uma só, que recebe atual
 atualização é identificada pela data em que foi publicada e só é instalada se você aceitar,
 depois de ver o que ela traz (o texto de cada uma abaixo é o que aparece no aviso do app).
 
+## Próxima atualização
+
+### Formulários em papel
+
+- Carimbo para marcar caixinhas: "X" e "✓" saem só com a letra, sem caixa branca nem borda, e
+  ficam centrados onde você clica. O painel tem um tamanho padrão para o clique, e arrastar
+  escolhe outro tamanho. Qualquer carimbo pode ser feito sem moldura e salvo assim.
+- Preencher: um clique na página abre a caixa para escrever ali, no tamanho de letra escolhido
+  no painel, e o texto não encolhe para caber numa área. Arrastar uma área continua valendo.
+
 ## 2026-11-06
 
 ### Mais rápido

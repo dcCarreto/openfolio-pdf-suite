@@ -122,3 +122,16 @@ def test_signature_rejects_a_tiny_box(tmp_path):
         SignDocument().run(
             _pdf(tmp_path / "doc.pdf"), str(tmp_path / "o.pdf"), signer_name="A", test_common_name="A", box=(0, 0, 5, 5)
         )
+
+
+def test_a_click_without_dragging_writes_the_fill_text_there(tmp_path, monkeypatch):
+    from ui.pages import fill_sign_page
+
+    monkeypatch.setattr(fill_sign_page.QInputDialog, "getText", lambda *args, **kwargs: ("Ana", True))
+    viewer, page, _state = _setup(tmp_path, fill_sign_page.FillSignPage, rotate=90)
+
+    (x, y), _end = _drag(viewer, start=(60, 60), end=(60, 60))
+
+    (item,) = page.items()
+    left, bottom, right, top = item.rect
+    assert item.text == "Ana" and left <= x <= right and bottom <= y <= top

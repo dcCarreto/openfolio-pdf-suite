@@ -8,6 +8,7 @@ nesta sessão que o pdfium não desenha nada sem um /AP, então ambos ganham uma
 stream (Form XObject) construída à mão, como as formas: o pdfium não gera a da seta.
 """
 
+import dataclasses
 import datetime
 import math
 import getpass
@@ -40,6 +41,8 @@ _STAMP_SIZE = (160, 40)
 _INK_STROKE_WIDTH = 2.5
 STAMP_FONT_SIZE = 14
 _MIN_STAMP_SCALE = 0.3  # menor que isso a letra fica ilegível
+_MIN_MARK_SCALE = 0.1  # uma marca solta ("X" numa caixinha de formulário) pode ter 4 pt
+_MARK_BASELINE = 0.135  # a linha de base que centraliza na altura uma letra maiúscula da fonte
 
 
 @dataclass
@@ -58,23 +61,38 @@ class AnnotationSpec:
     rotation: int = 0
     width: float = _INK_STROKE_WIDTH  # espessura do traço: caneta e formas
     scale: float = 1.0  # tamanho do carimbo: caixa e letra crescem juntas, sem distorcer
+    # Carimbo com caixa branca e borda, ou só a letra (um "X" para marcar uma caixinha).
+    framed: bool = True
 
 
 def stamp_size(spec: AnnotationSpec) -> tuple[float, float]:
-    return _STAMP_SIZE[0] * spec.scale, _STAMP_SIZE[1] * spec.scale
+    height = _STAMP_SIZE[1] * spec.scale
+    if spec.framed:
+        return _STAMP_SIZE[0] * spec.scale, height
+    register_fonts()  # sem moldura a caixa abraça o texto, com a letra da altura da caixa
+    return text_width(spec.text, SANS_BOLD, height) + 0.2 * height, height
 
 
-def stamp_box(start: tuple[float, float], end: tuple[float, float], rotation: int) -> tuple[tuple[float, float], float]:
-    """(position, scale) do carimbo arrastado de `start` até `end`: a caixa cresce a partir de
-    `start` na direção do arrasto, sempre na proporção do carimbo (o lado mais puxado manda),
-    em pé na tela da página com esse /Rotate."""
-    (ux, uy), (vx, vy) = _VISUAL_AXES.get(rotation % 360, _VISUAL_AXES[0])
+def stamp_box(start: tuple[float, float], end: tuple[float, float], spec: AnnotationSpec) -> tuple[tuple[float, float], float]:
+    """(position, scale) do carimbo `spec` arrastado de `start` até `end`: a caixa cresce a
+    partir de `start` na direção do arrasto, sempre na proporção do carimbo (o lado mais
+    puxado manda), em pé na tela da página com o /Rotate de `spec`."""
+    (ux, uy), (vx, vy) = _VISUAL_AXES.get(spec.rotation % 360, _VISUAL_AXES[0])
+    base_width, base_height = stamp_size(dataclasses.replace(spec, scale=1.0))
     dx, dy = end[0] - start[0], end[1] - start[1]
     across, up = dx * ux + dy * uy, dx * vx + dy * vy  # o arrasto nos eixos da tela
-    scale = max(_MIN_STAMP_SCALE, abs(across) / _STAMP_SIZE[0], abs(up) / _STAMP_SIZE[1])
-    shift_x = -_STAMP_SIZE[0] * scale if across < 0 else 0.0
-    shift_y = -_STAMP_SIZE[1] * scale if up < 0 else 0.0
+    minimum = _MIN_STAMP_SCALE if spec.framed else _MIN_MARK_SCALE
+    scale = max(minimum, abs(across) / base_width, abs(up) / base_height)
+    shift_x = -base_width * scale if across < 0 else 0.0
+    shift_y = -base_height * scale if up < 0 else 0.0
     return (start[0] + shift_x * ux + shift_y * vx, start[1] + shift_x * uy + shift_y * vy), scale
+
+
+def stamp_centered_at(center: tuple[float, float], spec: AnnotationSpec) -> tuple[float, float]:
+    """A `position` que põe o carimbo `spec` com o centro em `center` (o clique numa caixinha)."""
+    (ux, uy), (vx, vy) = _VISUAL_AXES.get(spec.rotation % 360, _VISUAL_AXES[0])
+    half_width, half_height = (side / 2 for side in stamp_size(spec))
+    return center[0] - half_width * ux - half_height * vx, center[1] - half_width * uy - half_height * vy
 
 
 def _hex_to_rgb01(hex_color: str) -> tuple[float, float, float]:
@@ -258,12 +276,22 @@ def _border(width: float) -> DictionaryObject:
     return DictionaryObject({NameObject("/W"): FloatObject(width), NameObject("/S"): NameObject("/S")})
 
 
-def _stamp_appearance(writer: PdfWriter, width: float, height: float, text: str, color: str, scale: float = 1.0):
+def _stamp_appearance(
+    writer: PdfWriter, width: float, height: float, text: str, color: str, scale: float = 1.0, framed: bool = True
+):
     """Conteúdo e recursos da aparência do carimbo, desenhados pelo reportlab com a fonte
     embutida (`core/fonts.py`): antes a aparência usava a Helvetica base14, e acentos fora
     do Latin-1, grego ou cirílico viravam "?". Um texto longo encolhe para caber na caixa."""
     register_fonts()
     r, g, b = _hex_to_rgb01(color)
+    if not framed:  # só a letra, transparente em volta, para não cobrir a caixinha do formulário
+
+        def draw_mark(canvas):
+            canvas.setFillColorRGB(r, g, b)
+            canvas.setFont(SANS_BOLD, height)
+            canvas.drawCentredString(width / 2, height * _MARK_BASELINE, text)
+
+        return canvas_appearance(writer, width, height, draw_mark)
     margin = 8 * scale
     available = width - 2 * margin
     size: float = STAMP_FONT_SIZE * scale
@@ -378,14 +406,14 @@ def _build_annotation(writer: PdfWriter, spec: AnnotationSpec):
             rect=rect,
             font="Helvetica-Bold",
             bold=True,
-            font_size=f"{STAMP_FONT_SIZE * spec.scale:g}pt",
+            font_size=f"{(STAMP_FONT_SIZE * spec.scale if spec.framed else height):g}pt",
             font_color=spec.color,
-            border_color=spec.color,
-            background_color="ffffff",
+            border_color=spec.color if spec.framed else None,
+            background_color="ffffff" if spec.framed else None,
         )
         # A aparência é desenhada "de pé" num quadro local (0, 0, largura, altura); a
         # /Matrix gira esse quadro junto com os eixos da tela, e o leitor o encaixa no /Rect.
-        content, resources = _stamp_appearance(writer, width, height, spec.text, spec.color, spec.scale)
+        content, resources = _stamp_appearance(writer, width, height, spec.text, spec.color, spec.scale, spec.framed)
         appearance_ref = _make_appearance_stream(
             writer,
             (0, 0, width, height),
@@ -397,7 +425,7 @@ def _build_annotation(writer: PdfWriter, spec: AnnotationSpec):
             annotation[NameObject("/Rotate")] = NumberObject(rotation)
         # A borda de 2 pt da aparência; sem /BS, quem refaz a aparência (ou o XFDF) usa 1 pt.
         annotation[NameObject("/BS")] = DictionaryObject(
-            {NameObject("/W"): FloatObject(2), NameObject("/S"): NameObject("/S")}
+            {NameObject("/W"): FloatObject(2 if spec.framed else 0), NameObject("/S"): NameObject("/S")}
         )
         annotation[NameObject("/AP")] = DictionaryObject({NameObject("/N"): appearance_ref})
         return annotation
