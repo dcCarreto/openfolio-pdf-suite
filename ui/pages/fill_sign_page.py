@@ -1,7 +1,8 @@
 """Aba Preencher e assinar (A04): texto, data, assinatura e iniciais colocados arrastando
 no visualizador, sem certificado.
 
-Escolha o que colocar e arraste na página para marcar a área; cada área entra na lista e
+Escolha o que colocar e arraste na página para marcar a área, ou clique para escrever ali no
+tamanho de letra do painel, sem limite de largura; cada área entra na lista e
 aparece desenhada no visualizador. "Aplicar" grava tudo no documento de trabalho numa versão
 só (`FillAndSign`), que Ctrl+Z desfaz. A assinatura e as iniciais (desenhadas aqui ou de uma
 imagem) ficam guardadas nas preferências para as próximas vezes.
@@ -16,17 +17,19 @@ from PySide6.QtWidgets import (
     QDialogButtonBox,
     QFileDialog,
     QHBoxLayout,
+    QInputDialog,
     QLabel,
     QLineEdit,
     QListWidget,
     QPushButton,
+    QSpinBox,
     QStackedWidget,
     QVBoxLayout,
     QWidget,
 )
 
 from core.fill_sign import FillAndSign, FillItem, fit_text_size
-from core.fonts import SANS, font_file
+from core.fonts import SANS, font_file, text_width
 from ui.area_pick_state import AreaPickState
 from ui.i18n import tr
 from ui.preferences import preferences, remember_folder_of, start_folder
@@ -202,11 +205,21 @@ class FillSignPage(QWidget):
         image_layout.addWidget(self.image_preview)
         image_layout.addLayout(image_buttons)
 
+        self.size_label = QLabel(tr("Tamanho do texto ao clicar"))
+        self.size_label.setProperty("ofRole", "field")
+        self.size_spin = QSpinBox()
+        self.size_spin.setRange(4, 72)
+        self.size_spin.setSuffix(" pt")
+        self.size_spin.setValue(12)
+        self.size_label.setBuddy(self.size_spin)
+
         self.content_stack = QStackedWidget()
         for widget in (self.text_edit, self.date_edit, image_panel):
             self.content_stack.addWidget(widget)
 
-        hint = QLabel(tr("Arraste no visualizador para marcar onde colocar; cada área recebe o item escolhido acima."))
+        hint = QLabel(
+            tr("Arraste no visualizador para marcar onde colocar, ou clique para escrever ali; cada área recebe o item escolhido acima.")
+        )
         hint.setWordWrap(True)
 
         self.items_list = QListWidget()
@@ -231,6 +244,8 @@ class FillSignPage(QWidget):
         layout.addWidget(QLabel(tr("O que colocar:")))
         layout.addWidget(self.kind_combo)
         layout.addWidget(self.content_stack)
+        layout.addWidget(self.size_label)
+        layout.addWidget(self.size_spin)
         layout.addWidget(hint)
         layout.addWidget(self.items_list, 1)
         layout.addLayout(item_buttons)
@@ -238,6 +253,7 @@ class FillSignPage(QWidget):
         layout.addWidget(note)
 
         self.area_pick_state.area_picked.connect(self._on_area_picked)
+        self.area_pick_state.point_picked.connect(self._on_point_picked)
         self.area_pick_state.set_wanted(self, True)
         self.area_pick_state.set_preview(self, self._paint_preview)
         # As áreas valem para a versão do documento em que foram marcadas.
@@ -249,6 +265,8 @@ class FillSignPage(QWidget):
 
     def _on_kind_changed(self, kind: int) -> None:
         self.content_stack.setCurrentIndex(min(kind, 2))
+        for widget in (self.size_label, self.size_spin):
+            widget.setVisible(kind in (_TEXT, _DATE))
         self._refresh_preview()
 
     def _refresh_preview(self) -> None:
@@ -317,10 +335,33 @@ class FillSignPage(QWidget):
                 else tr("Desenhe ou escolha a imagem antes de marcar a área.")
             )
             return
-        item = FillItem(page_index, (left, bottom, right, top), text=text, image=image)
-        description = text or tr(_KINDS[kind])
+        self._add_item(FillItem(page_index, (left, bottom, right, top), text=text, image=image))
+
+    def _on_point_picked(self, page_index: int, geometry, x: float, y: float) -> None:
+        """Um clique: o texto (ou a data) começa ali, no tamanho do painel, e a área cresce
+        com o texto em vez de o texto encolher para caber nela."""
+        if self.area_pick_state.owner() is not self:
+            return
+        kind = self.kind_combo.currentIndex()
+        if kind in _IMAGE_KEYS:
+            self.status_label.setText(tr("Arraste para marcar a área da imagem."))
+            return
+        text, _image = self._current_content()
+        if kind == _TEXT:
+            text, ok = QInputDialog.getText(self, tr("Texto"), tr("Texto a colocar na página"), text=text)
+            text = text.strip()
+            if not ok or not text:
+                return
+        size = self.size_spin.value()
+        width, height = text_width(text, SANS, size) + 1, size / 0.7  # o inverso de `fit_text_size`
+        vx, vy = geometry.user_to_visual(x, y)  # o clique é o começo da linha, na altura do meio dela
+        rect = geometry.visual_rect_to_user((vx, vy - height / 2, vx + width, vy + height / 2))
+        self._add_item(FillItem(page_index, rect, text=text))
+
+    def _add_item(self, item: FillItem) -> None:
+        description = item.text or tr(_KINDS[self.kind_combo.currentIndex()])
         self._items.append(item)
-        self.items_list.addItem(f"{tr('Página {number}').format(number=page_index + 1)} · {description}")
+        self.items_list.addItem(f"{tr('Página {number}').format(number=item.page_index + 1)} · {description}")
         self.items_list.setCurrentRow(len(self._items) - 1)
         self.status_label.clear()
         self._publish_areas()

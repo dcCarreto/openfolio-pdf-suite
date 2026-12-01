@@ -21,6 +21,8 @@ class AreaPickState(QObject):
     active_changed = Signal()
     areas_changed = Signal()
     area_picked = Signal(int, float, float, float, float)  # página, left, bottom, right, top
+    # Um clique sem arrastar: página, `PageGeometry` dela, x e y no espaço do usuário.
+    point_picked = Signal(int, object, float, float)
 
     def __init__(self):
         super().__init__()
@@ -67,6 +69,11 @@ class AreaPickState(QObject):
         """Chamado pelo visualizador ao terminar de arrastar."""
         if self.is_page_active():
             self.area_picked.emit(page_index, *rect)
+
+    def pick_point(self, page_index: int, geometry, x: float, y: float) -> None:
+        """Chamado pelo visualizador num clique sem arrastar (só quem liga o sinal usa)."""
+        if self.is_page_active():
+            self.point_picked.emit(page_index, geometry, x, y)
 
     # -- áreas desenhadas -----------------------------------------------------------
 
