@@ -128,3 +128,37 @@ def test_ocr_languages_are_shown_by_name_and_run_by_code(monkeypatch):
     page.operation_combo.setCurrentIndex(1)  # OCR
     page._operation()("a.pdf", "b.pdf", None)
     assert used == ["por"]
+
+
+def test_subfolders_are_processed_into_the_same_structure(folder, make_pdf, tmp_path):
+    (folder / "2026" / "maio").mkdir(parents=True)
+    make_pdf("c.pdf", [(200, 200)]).replace(folder / "2026" / "maio" / "c.pdf")
+    output = folder / "processados"  # dentro da entrada: não pode virar entrada de novo
+    output.mkdir()
+    (output / "velho_marca.pdf").write_bytes(b"x")
+
+    paths = pdfs_in_folder(str(folder), subfolders=True, skip=str(output))
+    assert [os.path.relpath(p, folder) for p in paths] == [
+        os.path.join("2026", "maio", "c.pdf"), "A.PDF", "b.pdf", "quebrado.pdf"
+    ]
+    results = BatchProcess().run(paths[:1], str(output), _watermark, "marca", base_dir=str(folder))
+    assert results[0].output_path == str(output / "2026" / "maio" / "c_marca.pdf")
+    assert os.path.exists(results[0].output_path)
+
+
+def test_protected_pdfs_are_processed_with_the_password_and_stay_protected(folder, tmp_path):
+    from core.protect import ProtectPDF
+
+    protected = folder / "secreto.pdf"
+    ProtectPDF().run(str(folder / "A.PDF"), str(protected), "1234")
+    output = tmp_path / "saida"
+
+    without = BatchProcess().run([str(protected)], str(output), _watermark, "marca")
+    assert without[0].error is not None  # sem a senha, falha como antes
+
+    (result,) = BatchProcess().run([str(protected)], str(output), _watermark, "marca", password="1234")
+    assert result.error is None
+    reader = PdfReader(result.output_path)
+    assert reader.is_encrypted  # continua protegido...
+    reader.decrypt("1234")  # ...com a mesma senha
+    assert "LOTE" in reader.pages[0].extract_text()

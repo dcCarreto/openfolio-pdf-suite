@@ -105,6 +105,12 @@ def _update_folder() -> Path:
     return Path(QStandardPaths.writableLocation(QStandardPaths.StandardLocation.CacheLocation)) / "update"
 
 
+def clear_downloaded_update() -> None:
+    """Apaga o instalador baixado da última atualização (~80 MB), que já rodou: o app que abre
+    é o atualizado. Chamado ao abrir, antes de qualquer verificação poder baixar outro."""
+    shutil.rmtree(_update_folder(), ignore_errors=True)
+
+
 class MainWindow(QMainWindow):
     """Janela principal do OpenFolio PDF Suite.
 

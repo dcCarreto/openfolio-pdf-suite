@@ -37,6 +37,9 @@ from core.base import atomic_output, forget_password, known_password, remember_p
 
 # A pasta temporária de onde um PDF anexado abre (ui/viewer/side_panel.py).
 ATTACHMENT_FOLDER_PREFIX = "openfolio-anexo-"
+# Passos guardados para desfazer, além do arquivo aberto. Cada um é uma cópia inteira do PDF e,
+# escrevendo direto na página, cada clique é um passo: sem limite, um PDF grande enchia o disco.
+MAX_UNDO_STEPS = 50
 
 
 @dataclass
@@ -174,11 +177,20 @@ class DocumentSession(QObject):
         seguinte do histórico do documento aberto; senão, abre outro documento (perguntando
         antes, se houver alterações não salvas). Devolve False se o usuário cancelar."""
         if self.is_version_path(path) and self._versions:
-            del self._versions[self._index + 1 :]  # um passo novo apaga o "refazer"
             if self._saved_index > self._index:
                 self._saved_index = -2  # a versão salva saiu do histórico
+            self._discard_versions(self._versions[self._index + 1 :])  # um passo novo apaga o "refazer"
+            del self._versions[self._index + 1 :]
             self._versions.append(_Version(path=path, label=self._operation_label))
             self._index = len(self._versions) - 1
+            while len(self._versions) > MAX_UNDO_STEPS + 1:
+                # O passo mais antigo depois do arquivo aberto sai: desfazer tudo ainda volta a ele.
+                self._discard_versions([self._versions.pop(1)])
+                self._index -= 1
+                if self._saved_index == 1:
+                    self._saved_index = -2  # a versão salva era essa: saiu do histórico
+                elif self._saved_index > 1:
+                    self._saved_index -= 1
             password = known_password(self._source) if self._source else None
             if password:
                 remember_password(path, password)
@@ -196,6 +208,13 @@ class DocumentSession(QObject):
         self._saved_index = 0
         self._changed("document")
         return True
+
+    def _discard_versions(self, versions: list[_Version]) -> None:
+        """Apaga do disco as cópias que saíram do histórico (só as da pasta de trabalho)."""
+        for version in versions:
+            if self._work_dir is not None and _key(os.path.dirname(version.path)) == _key(self._work_dir):
+                with contextlib.suppress(OSError):  # aberta em algum lugar: sai com a pasta, ao fechar
+                    os.remove(version.path)
 
     def clear(self) -> bool:
         if not self._confirm_leave():

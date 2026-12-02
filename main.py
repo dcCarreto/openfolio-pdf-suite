@@ -12,7 +12,7 @@ from core.version import APP_VERSION
 from ui.app_events import FileOpenFilter, pdf_paths_from_arguments
 from ui.diagnostics import install_exception_hooks, setup_logging
 from ui.instances import AppWindows, InstanceServer, send_to_running_instance
-from ui.main_window import MainWindow
+from ui.main_window import MainWindow, clear_downloaded_update
 from ui.preferences import Preferences
 from ui.theme import apply_theme
 
@@ -65,6 +65,7 @@ def main():
     windows = AppWindows(make_window)
     windows.open([])
     windows.windows()[0].offer_app_menu()
+    clear_downloaded_update()
     if preferences.check_updates_on_start() and preferences.update_check_due():
         windows.windows()[0].check_for_updates(manual=False)
 
