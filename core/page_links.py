@@ -79,6 +79,39 @@ def page_notes(page) -> list[PageNote]:
     return notes
 
 
+@dataclass(frozen=True)
+class PageComment:
+    """A anotação sob um ponto da página: a posição dela em /Annots (para mover, editar ou
+    apagar), o retângulo, o texto e se é um texto escrito na página (`kind="text"`)."""
+
+    index: int
+    rect: Rect
+    content: str
+    written: bool
+
+
+def comment_at(page, x: float, y: float) -> PageComment | None:
+    """A anotação de cima sob (x, y), no espaço do usuário, ou None; links, campos de
+    formulário e popups ficam de fora. Quem chama segura o PDFIUM_LOCK."""
+    found = None
+    for index in range(pdfium_c.FPDFPage_GetAnnotCount(page.raw)):
+        annotation = pdfium_c.FPDFPage_GetAnnot(page.raw, index)
+        if not annotation:
+            continue
+        try:
+            subtype = pdfium_c.FPDFAnnot_GetSubtype(annotation)
+            box = pdfium_c.FS_RECTF()
+            if subtype in _NOT_NOTES or not pdfium_c.FPDFAnnot_GetRect(annotation, ctypes.byref(box)):
+                continue
+            rect = _rect(box.left, box.bottom, box.right, box.top)
+            if rect[0] <= x <= rect[2] and rect[1] <= y <= rect[3]:  # a última achada é a de cima
+                written = subtype == pdfium_c.FPDF_ANNOT_FREETEXT and _annotation_text(annotation, b"IT") == "FreeTextTypeWriter"
+                found = PageComment(index, rect, _annotation_text(annotation, b"Contents"), written)
+        finally:
+            pdfium_c.FPDFPage_CloseAnnot(annotation)
+    return found
+
+
 def _annotation_text(annotation, key: bytes) -> str:
     size = pdfium_c.FPDFAnnot_GetStringValue(annotation, key, None, 0)  # em bytes, com o \0
     if size <= 2:

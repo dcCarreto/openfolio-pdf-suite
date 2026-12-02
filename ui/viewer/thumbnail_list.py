@@ -65,6 +65,11 @@ class ThumbnailList(QListWidget):
 
     page_selected = Signal(int)
     pages_selected = Signal(list)  # páginas selecionadas (Ctrl/Shift+clique), a partir de 0
+    # O botão direito: as páginas a que o menu se refere (a clicada, ou a seleção que a inclui)
+    # e onde abrir o menu, na tela.
+    menu_requested = Signal(list, QPoint)
+    # PDFs soltos sobre as miniaturas: os caminhos e a posição onde entram (antes desta página).
+    pdfs_dropped = Signal(list, int)
 
     def __init__(self, renderer: PageRenderer | None = None, parent=None):
         super().__init__(parent)
@@ -87,6 +92,10 @@ class ThumbnailList(QListWidget):
         # Ctrl/Shift+clique seleciona várias páginas, que as ferramentas usam como entrada.
         self.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
         self.itemSelectionChanged.connect(self._on_selection_changed)
+        self.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self.customContextMenuRequested.connect(self._on_menu_requested)
+        self.setAcceptDrops(True)
+        self.viewport().setAcceptDrops(True)
 
         self._own_renderer = renderer is None
         self._renderer = renderer if renderer is not None else PageRenderer(self)
@@ -105,6 +114,49 @@ class ThumbnailList(QListWidget):
         # Sem argumento: ligado direto, `valueChanged(int)` cairia em `start(msec)` e a
         # posição da barra viraria o intervalo.
         self.verticalScrollBar().valueChanged.connect(lambda _value: self._timer.start())
+
+    def _on_menu_requested(self, position: QPoint) -> None:
+        item = self.itemAt(position)
+        if item is None:
+            return
+        row = self.row(item)
+        selected = sorted(self.row(i) for i in self.selectedItems())
+        pages = selected if row in selected else [row]
+        self.menu_requested.emit(pages, self.viewport().mapToGlobal(position))
+
+    @staticmethod
+    def _pdf_paths(event) -> list[str]:
+        urls = event.mimeData().urls() if event.mimeData().hasUrls() else []
+        return [url.toLocalFile() for url in urls if url.isLocalFile() and url.toLocalFile().lower().endswith(".pdf")]
+
+    def drop_index(self, position: QPoint) -> int:
+        """Onde um PDF solto em `position` entra: antes da página sob o mouse (ou depois dela,
+        na metade de baixo); fora das miniaturas, no fim."""
+        item = self.itemAt(position)
+        if item is None:
+            return self.count()
+        row = self.row(item)
+        return row + 1 if position.y() > self.visualItemRect(item).center().y() else row
+
+    def dragEnterEvent(self, event):
+        if self._document is not None and self._pdf_paths(event):
+            event.acceptProposedAction()
+        else:
+            super().dragEnterEvent(event)
+
+    def dragMoveEvent(self, event):
+        if self._document is not None and self._pdf_paths(event):
+            event.acceptProposedAction()
+        else:
+            super().dragMoveEvent(event)
+
+    def dropEvent(self, event):
+        paths = self._pdf_paths(event)
+        if self._document is None or not paths:
+            super().dropEvent(event)
+            return
+        event.acceptProposedAction()
+        self.pdfs_dropped.emit(paths, self.drop_index(event.position().toPoint()))
 
     def load_document(self, pdfium_document) -> None:
         self._timer.stop()

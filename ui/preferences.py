@@ -230,6 +230,23 @@ class Preferences:
     def set_saved_image(self, kind: str, data: bytes) -> None:
         self._set(f"fill_sign/{kind}", data)
 
+    def text_size(self) -> int:
+        """A letra, em pt, do texto e das marcas postos com um clique (Preencher e botão direito)."""
+        try:
+            return int(self._get("fill_sign/text_size", 12))
+        except (TypeError, ValueError):
+            return 12
+
+    def set_text_size(self, size: int) -> None:
+        self._set("fill_sign/text_size", size)
+
+    def text_color(self) -> str:
+        """A cor (hexadecimal, sem "#") do texto escrito com um clique."""
+        return str(self._get("fill_sign/text_color", "000000"))
+
+    def set_text_color(self, color: str) -> None:
+        self._set("fill_sign/text_color", color)
+
 
 _current = Preferences()
 

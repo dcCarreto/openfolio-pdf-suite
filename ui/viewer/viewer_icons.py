@@ -189,6 +189,17 @@ def build_hand_icon() -> QIcon:
     return _build(draw)
 
 
+def build_write_icon() -> QIcon:
+    """text-t: o T de escrever na página."""
+
+    def draw(p):
+        _poly(p, (5, 7), (5, 4.5), (19, 4.5), (19, 7))
+        p.drawLine(QPointF(12, 4.5), QPointF(12, 19.5))
+        p.drawLine(QPointF(9, 19.5), QPointF(15, 19.5))
+
+    return _build(draw)
+
+
 def build_rotate_icon() -> QIcon:
     """arrow-clockwise."""
 
