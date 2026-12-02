@@ -234,3 +234,15 @@ def test_help_menu_toggle_is_remembered(window):
     assert not window._update_on_start_action.isChecked()
     window._update_on_start_action.trigger()
     assert window._preferences.check_updates_on_start()
+
+
+def test_the_installer_of_the_last_update_is_deleted_when_the_app_opens(monkeypatch, tmp_path):
+    from ui.main_window import clear_downloaded_update
+
+    folder = tmp_path / "update"
+    folder.mkdir()
+    (folder / "OpenFolioPDFSuite-Setup.exe").write_bytes(b"x" * 1024)
+    monkeypatch.setattr("ui.main_window._update_folder", lambda: folder)
+    clear_downloaded_update()
+    assert not folder.exists()
+    clear_downloaded_update()  # sem nada para apagar, não falha

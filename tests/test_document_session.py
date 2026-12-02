@@ -1,5 +1,7 @@
 """Testes da sessão de documento compartilhada (ui/document_session.py)."""
 
+import os
+
 from ui.document_session import DocumentSession
 
 
@@ -159,3 +161,29 @@ def test_temporary_versions_are_removed(tmp_path):
     session.discard_temporary_files()
 
     assert not os.path.exists(version)
+
+
+def test_the_dropped_redo_is_deleted_from_disk(tmp_path):
+    session = DocumentSession()
+    session.open(_pdf(tmp_path / "doc.pdf"))
+    first = _apply(session, "Primeira")
+    session.undo()
+    _apply(session, "Segunda")
+
+    assert not os.path.exists(first)  # o "refazer" descartado não ocupa mais disco
+
+
+def test_the_history_keeps_a_limited_number_of_steps(tmp_path, monkeypatch):
+    import ui.document_session as module
+
+    monkeypatch.setattr(module, "MAX_UNDO_STEPS", 3)
+    source = _pdf(tmp_path / "doc.pdf")
+    session = DocumentSession()
+    session.open(source)
+    steps = [_apply(session, f"Passo {n}") for n in range(5)]
+
+    assert [os.path.exists(step) for step in steps] == [False, False, True, True, True]
+    for _ in range(3):
+        session.undo()
+    assert session.path() == source  # desfazer tudo ainda volta ao arquivo aberto
+    assert not session.can_undo() and not session.is_modified()

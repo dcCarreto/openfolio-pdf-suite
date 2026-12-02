@@ -143,3 +143,36 @@ def test_window_prints_the_working_document(source, tmp_path):
         assert "1" in window.statusBar().currentMessage()
     finally:
         window.close()
+
+
+def test_several_pages_per_sheet_and_actual_size(source, tmp_path):
+    from PySide6.QtCore import QRectF
+
+    from ui.printing import sheet_cells
+
+    four = tmp_path / "quatro.pdf"
+    assert print_pages(source, _pdf_printer(four), [0, 1, 2], per_sheet=4) == 3
+    document = pdfium.PdfDocument(str(four))
+    try:
+        assert len(document) == 1  # as três páginas numa folha só
+        image = document[0].render(scale=0.5).to_pil().convert("L")
+        assert image.getpixel((image.width // 4, image.height // 4)) < 60  # a preta no canto de cima
+        assert image.getpixel((image.width * 3 // 4, image.height * 3 // 4)) > 200  # a quarta casa vazia
+    finally:
+        document.close()
+
+    actual = tmp_path / "real.pdf"
+    print_pages(source, _pdf_printer(actual), [0], actual_size=True)
+    document = pdfium.PdfDocument(str(actual))
+    try:
+        image = document[0].render(scale=0.5).to_pil().convert("L")
+        # 400 pt de preto girado no papel A4/Carta: em tamanho real ocupa só a metade de cima
+        # da largura; ajustada, encheria a largura toda.
+        assert image.getpixel((image.width // 2, image.height // 2 - 20)) < 60
+        assert image.getpixel((5, image.height // 2 - 20)) > 200
+    finally:
+        document.close()
+
+    area = QRectF(0, 0, 100, 200)
+    assert [c.getRect() for c in sheet_cells(area, 2)] == [(0, 0, 100, 100), (0, 100, 100, 100)]
+    assert len(sheet_cells(QRectF(0, 0, 200, 100), 2)) == 2 and sheet_cells(QRectF(0, 0, 200, 100), 2)[1].left() == 100

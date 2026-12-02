@@ -10,6 +10,7 @@ stream (Form XObject) construída à mão, como as formas: o pdfium não gera a 
 
 import dataclasses
 import datetime
+import re
 import math
 import getpass
 import io
@@ -28,10 +29,11 @@ from pypdf.generic import (
     TextStringObject,
 )
 
+from reportlab.lib.utils import ImageReader
 from reportlab.pdfgen import canvas as rl_canvas
 
 from .base import READ, add_object, open_reader, require_valid_page_index, write_pdf
-from .fonts import SANS_BOLD, register_fonts, text_width
+from .fonts import SANS, SANS_BOLD, draw_text, register_fonts, text_width
 from .geometry import normalize_rect
 from .messages import Message
 from .tabular import write_table
@@ -43,6 +45,12 @@ STAMP_FONT_SIZE = 14
 _MIN_STAMP_SCALE = 0.3  # menor que isso a letra fica ilegível
 _MIN_MARK_SCALE = 0.1  # uma marca solta ("X" numa caixinha de formulário) pode ter 4 pt
 _MARK_BASELINE = 0.135  # a linha de base que centraliza na altura uma letra maiúscula da fonte
+# O texto escrito na página: a caixa tem a linha inteira, com as descendentes (g, p, j).
+_TEXT_HEIGHT = 1.25
+_TEXT_BASELINE = 0.3
+_TEXT_LINE_GAP = 1.2  # de uma linha à seguinte, no texto de várias linhas
+_TYPEWRITER = "/FreeTextTypeWriter"  # o /IT do texto de "máquina de escrever" (Preencher dos leitores)
+_PRINT_FLAG = 4  # /F: sem ele o Acrobat e a maioria dos leitores não imprimem a anotação
 
 
 @dataclass
@@ -50,7 +58,9 @@ class AnnotationSpec:
     """Descreve uma anotação pendente antes de ser gravada no PDF."""
 
     page_index: int
-    kind: str  # "highlight" | "underline" | "strikeout" | "note" | "ink" | "square" | "circle" | "arrow" | "stamp"
+    # "highlight" | "underline" | "strikeout" | "note" | "ink" | "square" | "circle" | "arrow" | "stamp" | "text"
+    # | "image" (assinatura ou iniciais postas com um clique)
+    kind: str
     color: str = "ffeb3b"
     quads: list[tuple[float, float, float, float]] = field(default_factory=list)
     points: list[tuple[float, float]] = field(default_factory=list)
@@ -63,6 +73,9 @@ class AnnotationSpec:
     scale: float = 1.0  # tamanho do carimbo: caixa e letra crescem juntas, sem distorcer
     # Carimbo com caixa branca e borda, ou só a letra (um "X" para marcar uma caixinha).
     framed: bool = True
+    font_size: float = 12  # do texto escrito na página ("text")
+    image: bytes = b""  # PNG/JPEG de "image"...
+    box: tuple[float, float] = (0.0, 0.0)  # ...e a largura e a altura dela na tela da página
 
 
 def stamp_size(spec: AnnotationSpec) -> tuple[float, float]:
@@ -88,11 +101,35 @@ def stamp_box(start: tuple[float, float], end: tuple[float, float], spec: Annota
     return (start[0] + shift_x * ux + shift_y * vx, start[1] + shift_x * uy + shift_y * vy), scale
 
 
-def stamp_centered_at(center: tuple[float, float], spec: AnnotationSpec) -> tuple[float, float]:
-    """A `position` que põe o carimbo `spec` com o centro em `center` (o clique numa caixinha)."""
+def text_size(spec: AnnotationSpec) -> tuple[float, float]:
+    """Largura e altura do texto escrito na página: a caixa abraça o texto, sem limite."""
+    register_fonts()
+    size = spec.font_size
+    lines = spec.text.split("\n")
+    width = max(text_width(line, SANS, size) for line in lines) + 0.2 * size
+    return width, size * _text_height_in_lines(len(lines))
+
+
+def _text_height_in_lines(lines: int) -> float:
+    """A altura do texto escrito, em letras: a primeira linha inteira e o passo das outras."""
+    return _TEXT_HEIGHT + (lines - 1) * _TEXT_LINE_GAP
+
+
+def _box_size(spec: AnnotationSpec) -> tuple[float, float]:
+    if spec.kind == "image":
+        return spec.box
+    return text_size(spec) if spec.kind == "text" else stamp_size(spec)
+
+
+def place_at(point: tuple[float, float], spec: AnnotationSpec, centered: bool = True) -> tuple[float, float]:
+    """A `position` do carimbo ou texto `spec` clicado em `point`: com o centro nele (o "X"
+    numa caixinha) ou, sem `centered`, começando nele, na altura do meio da linha."""
     (ux, uy), (vx, vy) = _VISUAL_AXES.get(spec.rotation % 360, _VISUAL_AXES[0])
-    half_width, half_height = (side / 2 for side in stamp_size(spec))
-    return center[0] - half_width * ux - half_height * vx, center[1] - half_width * uy - half_height * vy
+    width, height = _box_size(spec)
+    across, up = (width / 2 if centered else 0.0), height / 2
+    if spec.kind == "text" and not centered:  # o clique fica no meio da primeira linha
+        up = height - spec.font_size * _TEXT_HEIGHT / 2
+    return point[0] - across * ux - up * vx, point[1] - across * uy - up * vy
 
 
 def _hex_to_rgb01(hex_color: str) -> tuple[float, float, float]:
@@ -195,10 +232,10 @@ def spec_rect(spec: AnnotationSpec) -> tuple[float, float, float, float]:
         assert spec.position is not None
         x, y = spec.position
         return _visual_box(x, y, _NOTE_SIZE, _NOTE_SIZE, spec.rotation)
-    if spec.kind == "stamp":
+    if spec.kind in ("stamp", "text", "image"):
         assert spec.position is not None
         x, y = spec.position
-        return _visual_box(x, y, *stamp_size(spec), spec.rotation)
+        return _visual_box(x, y, *_box_size(spec), spec.rotation)
     raise ValueError(f"Tipo de anotação desconhecido: {spec.kind}")
 
 
@@ -288,8 +325,7 @@ def _stamp_appearance(
 
         def draw_mark(canvas):
             canvas.setFillColorRGB(r, g, b)
-            canvas.setFont(SANS_BOLD, height)
-            canvas.drawCentredString(width / 2, height * _MARK_BASELINE, text)
+            draw_text(canvas, width / 2, height * _MARK_BASELINE, text, SANS_BOLD, height, centered=True)
 
         return canvas_appearance(writer, width, height, draw_mark)
     margin = 8 * scale
@@ -306,8 +342,7 @@ def _stamp_appearance(
         canvas.setLineWidth(2)
         canvas.rect(1, 1, width - 2, height - 2, stroke=1, fill=0)
         canvas.setFillColorRGB(r, g, b)
-        canvas.setFont(SANS_BOLD, size)
-        canvas.drawString(margin, height / 2 - size / 3, text)
+        draw_text(canvas, margin, height / 2 - size / 3, text, SANS_BOLD, size)
 
     return canvas_appearance(writer, width, height, draw)
 
@@ -396,14 +431,50 @@ def _build_annotation(writer: PdfWriter, spec: AnnotationSpec):
         content = _shape_appearance_content(spec.kind, rect, spec.color, spec.width, line)
         annotation[NameObject("/AP")] = DictionaryObject({NameObject("/N"): _make_appearance_stream(writer, rect, content)})
         return annotation
-    if spec.kind == "stamp":
-        rect = spec_rect(spec)
-        width, height = stamp_size(spec)
-        rotation = spec.rotation % 360
-        (ux, uy), (vx, vy) = _VISUAL_AXES.get(rotation, _VISUAL_AXES[0])
+    if spec.kind == "image":
+        width, height = spec.box
+        annotation = DictionaryObject(
+            {
+                NameObject("/Type"): NameObject("/Annot"),
+                NameObject("/Subtype"): NameObject("/Stamp"),
+                NameObject("/Rect"): ArrayObject(FloatObject(v) for v in spec_rect(spec)),
+                NameObject("/Contents"): TextStringObject(spec.text),
+            }
+        )
+        picture = ImageReader(io.BytesIO(spec.image))
+
+        def draw_image(canvas):
+            canvas.drawImage(picture, 0, 0, width, height, mask="auto", preserveAspectRatio=True, anchor="c")
+
+        return _upright_text_annotation(writer, annotation, spec, width, height, canvas_appearance(writer, width, height, draw_image), 0)
+    if spec.kind == "text":
+        width, height = text_size(spec)
         annotation = FreeText(
             text=spec.text,
-            rect=rect,
+            rect=spec_rect(spec),
+            font="Helvetica",
+            font_size=f"{spec.font_size:g}pt",
+            font_color=spec.color,
+            border_color=None,
+            background_color=None,
+        )
+        annotation[NameObject("/IT")] = NameObject(_TYPEWRITER)
+        r, g, b = _hex_to_rgb01(spec.color)
+
+        def paint_text(canvas):
+            canvas.setFillColorRGB(r, g, b)
+            first = height - spec.font_size * (_TEXT_HEIGHT - _TEXT_BASELINE)  # a base da primeira linha
+            for number, line in enumerate(spec.text.split("\n")):
+                y = first - number * spec.font_size * _TEXT_LINE_GAP
+                draw_text(canvas, 0.1 * spec.font_size, y, line, SANS, spec.font_size)
+
+        appearance = canvas_appearance(writer, width, height, paint_text)
+        return _upright_text_annotation(writer, annotation, spec, width, height, appearance, 0)
+    if spec.kind == "stamp":
+        width, height = stamp_size(spec)
+        annotation = FreeText(
+            text=spec.text,
+            rect=spec_rect(spec),
             font="Helvetica-Bold",
             bold=True,
             font_size=f"{(STAMP_FONT_SIZE * spec.scale if spec.framed else height):g}pt",
@@ -411,25 +482,26 @@ def _build_annotation(writer: PdfWriter, spec: AnnotationSpec):
             border_color=spec.color if spec.framed else None,
             background_color="ffffff" if spec.framed else None,
         )
-        # A aparência é desenhada "de pé" num quadro local (0, 0, largura, altura); a
-        # /Matrix gira esse quadro junto com os eixos da tela, e o leitor o encaixa no /Rect.
-        content, resources = _stamp_appearance(writer, width, height, spec.text, spec.color, spec.scale, spec.framed)
-        appearance_ref = _make_appearance_stream(
-            writer,
-            (0, 0, width, height),
-            content,
-            resources=resources,
-            matrix=(ux, uy, vx, vy, 0, 0),
-        )
-        if rotation:
-            annotation[NameObject("/Rotate")] = NumberObject(rotation)
+        appearance = _stamp_appearance(writer, width, height, spec.text, spec.color, spec.scale, spec.framed)
         # A borda de 2 pt da aparência; sem /BS, quem refaz a aparência (ou o XFDF) usa 1 pt.
-        annotation[NameObject("/BS")] = DictionaryObject(
-            {NameObject("/W"): FloatObject(2 if spec.framed else 0), NameObject("/S"): NameObject("/S")}
-        )
-        annotation[NameObject("/AP")] = DictionaryObject({NameObject("/N"): appearance_ref})
-        return annotation
+        return _upright_text_annotation(writer, annotation, spec, width, height, appearance, 2 if spec.framed else 0)
     raise ValueError(f"Tipo de anotação desconhecido: {spec.kind}")
+
+
+def _upright_text_annotation(writer: PdfWriter, annotation, spec: AnnotationSpec, width, height, appearance, border):
+    """Põe no carimbo ou texto a aparência desenhada "de pé" num quadro local (0, 0, largura,
+    altura); a /Matrix gira esse quadro junto com os eixos da tela, e o leitor o encaixa no /Rect."""
+    rotation = spec.rotation % 360
+    (ux, uy), (vx, vy) = _VISUAL_AXES.get(rotation, _VISUAL_AXES[0])
+    content, resources = appearance
+    appearance_ref = _make_appearance_stream(
+        writer, (0, 0, width, height), content, resources=resources, matrix=(ux, uy, vx, vy, 0, 0)
+    )
+    if rotation:
+        annotation[NameObject("/Rotate")] = NumberObject(rotation)
+    annotation[NameObject("/BS")] = DictionaryObject({NameObject("/W"): FloatObject(border), NameObject("/S"): NameObject("/S")})
+    annotation[NameObject("/AP")] = DictionaryObject({NameObject("/N"): appearance_ref})
+    return annotation
 
 
 class AddAnnotations:
@@ -448,6 +520,7 @@ class AddAnnotations:
         writer = PdfWriter(clone_from=reader)
         for spec in specs:
             annotation = _build_annotation(writer, spec)
+            annotation[NameObject("/F")] = NumberObject(_PRINT_FLAG)
             if author:
                 annotation[NameObject("/T")] = TextStringObject(author)
             annotation[NameObject("/M")] = TextStringObject(now)
@@ -581,6 +654,67 @@ class RemoveAnnotations:
 
 
 _POINT_LISTS = ("/QuadPoints", "/Vertices", "/CL", "/L")
+
+
+def _visual_origin(rect, rotation: int) -> tuple[float, float]:
+    """O canto do /Rect de onde a caixa cresce para a direita e para cima na tela (`_visual_box`)."""
+    left, bottom, right, top = rect
+    (ux, uy), (vx, vy) = _VISUAL_AXES.get(rotation % 360, _VISUAL_AXES[0])
+    return (left if ux > 0 or vx > 0 else right), (bottom if uy > 0 or vy > 0 else top)
+
+
+def is_written_text(annotation) -> bool:
+    """Se a anotação é um texto escrito na página (FreeText de máquina de escrever)."""
+    return annotation.get("/Subtype") == "/FreeText" and annotation.get("/IT") == _TYPEWRITER
+
+
+class ReplaceWrittenText:
+    """Troca o texto, a letra ou a cor de um texto escrito na página (`kind="text"`); o que vier
+    None fica como estava. A primeira linha continua no mesmo lugar e a caixa acompanha o texto."""
+
+    def run(
+        self,
+        input_path: str,
+        output_path: str,
+        page_index: int,
+        index: int,
+        text: str | None = None,
+        font_size: float | None = None,
+        color: str | None = None,
+    ) -> None:
+        if text is not None and not text.strip():
+            raise ValueError(Message("Escreva algum texto."))
+        writer = PdfWriter(clone_from=open_reader(input_path))
+        old = _comment_at(writer, page_index, index)
+        if not is_written_text(old):
+            raise ValueError(Message("Só um texto escrito na página pode ser editado assim."))
+        rotation = int(old.get("/Rotate", 0)) % 360
+        rect = normalize_rect(old["/Rect"])
+        height = (rect[3] - rect[1]) if rotation in (0, 180) else (rect[2] - rect[0])
+        old_text = str(old.get("/Contents", ""))
+        old_color = re.search(r"([\d.]+)\s+([\d.]+)\s+([\d.]+)\s+rg", str(old.get("/DA", "")))
+        spec = AnnotationSpec(
+            page_index=page_index,
+            kind="text",
+            text=old_text if text is None else text,
+            color=color or ("".join(f"{round(float(c) * 255):02x}" for c in old_color.groups()) if old_color else "000000"),
+            font_size=font_size or height / _text_height_in_lines(len(old_text.split("\n"))),
+            rotation=rotation,
+        )
+        # O canto de cima à esquerda fica: a caixa cresce (ou encolhe) para baixo e à direita.
+        (_ux, _uy), (vx, vy) = _VISUAL_AXES.get(rotation, _VISUAL_AXES[0])
+        x, y = _visual_origin(rect, rotation)
+        drop = height - text_size(spec)[1]
+        spec.position = (x + drop * vx, y + drop * vy)
+        new = _build_annotation(writer, spec)
+        for key in ("/F", "/T", "/NM", "/CreationDate"):
+            if key in old:
+                new[NameObject(key)] = old[key]
+        new[NameObject("/M")] = TextStringObject(_pdf_date(datetime.datetime.now().astimezone()))
+        annotations = writer.pages[page_index]["/Annots"].get_object()
+        assert isinstance(annotations, ArrayObject)  # `_comment_at` já a achou lá
+        annotations[index] = add_object(writer, new)
+        write_pdf(writer, output_path)
 
 
 class MoveAnnotation:

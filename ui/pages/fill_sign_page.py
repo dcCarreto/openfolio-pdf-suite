@@ -28,12 +28,13 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from core.fill_sign import FillAndSign, FillItem, fit_text_size
-from core.fonts import SANS, font_file, text_width
+from core.fill_sign import FillAndSign, FillItem, fit_text_size, text_item_at
+from core.fonts import SANS, font_file
 from ui.area_pick_state import AreaPickState
 from ui.i18n import tr
 from ui.preferences import preferences, remember_folder_of, start_folder
 from ui.tasks import run_task
+from ui.widgets.color_combo import ColorCombo
 
 _KINDS = ["Texto", "Data", "Assinatura", "Iniciais"]
 _TEXT, _DATE, _SIGNATURE, _INITIALS = range(4)
@@ -54,7 +55,7 @@ def _sans_family() -> str:
     return _preview_family
 
 
-def paint_fill_item(painter: QPainter, rect: QRectF, text: str = "", image: bytes = b"") -> None:
+def paint_fill_item(painter: QPainter, rect: QRectF, text: str = "", image: bytes = b"", color: str = "000000") -> None:
     """Desenha na tela o que `FillAndSign` vai gravar na área: a imagem ajustada sem
     distorcer e centralizada, ou o texto em uma linha com o mesmo tamanho calculado."""
     if image:
@@ -74,7 +75,7 @@ def paint_fill_item(painter: QPainter, rect: QRectF, text: str = "", image: byte
     font.setPixelSize(100)  # desenhado em escala: o tamanho calculado não precisa ser inteiro
     painter.setRenderHint(QPainter.RenderHint.TextAntialiasing)
     painter.setFont(font)
-    painter.setPen(Qt.GlobalColor.black)
+    painter.setPen(QColor(f"#{color}"))
     painter.translate(rect.left(), rect.bottom() - (rect.height() - size * 0.7) / 2)
     painter.scale(size / 100, size / 100)
     painter.drawText(QPointF(0, 0), text)
@@ -210,8 +211,14 @@ class FillSignPage(QWidget):
         self.size_spin = QSpinBox()
         self.size_spin.setRange(4, 72)
         self.size_spin.setSuffix(" pt")
-        self.size_spin.setValue(12)
+        self.size_spin.setValue(preferences().text_size())  # o mesmo do botão direito na página
+        self.size_spin.valueChanged.connect(preferences().set_text_size)
         self.size_label.setBuddy(self.size_spin)
+        self.color_label = QLabel(tr("Cor do texto ao clicar"))
+        self.color_label.setProperty("ofRole", "field")
+        self.color_combo = ColorCombo(preferences().text_color())  # a mesma do botão "T" e do botão direito
+        self.color_combo.currentIndexChanged.connect(lambda _index: preferences().set_text_color(self.color_combo.color()))
+        self.color_label.setBuddy(self.color_combo)
 
         self.content_stack = QStackedWidget()
         for widget in (self.text_edit, self.date_edit, image_panel):
@@ -246,6 +253,8 @@ class FillSignPage(QWidget):
         layout.addWidget(self.content_stack)
         layout.addWidget(self.size_label)
         layout.addWidget(self.size_spin)
+        layout.addWidget(self.color_label)
+        layout.addWidget(self.color_combo)
         layout.addWidget(hint)
         layout.addWidget(self.items_list, 1)
         layout.addLayout(item_buttons)
@@ -265,7 +274,7 @@ class FillSignPage(QWidget):
 
     def _on_kind_changed(self, kind: int) -> None:
         self.content_stack.setCurrentIndex(min(kind, 2))
-        for widget in (self.size_label, self.size_spin):
+        for widget in (self.size_label, self.size_spin, self.color_label, self.color_combo):
             widget.setVisible(kind in (_TEXT, _DATE))
         self._refresh_preview()
 
@@ -317,11 +326,12 @@ class FillSignPage(QWidget):
     def _paint_preview(self, painter: QPainter, rect: QRectF, number: int | None) -> None:
         if number is None:
             text, image = self._current_content()
+            color = self.color_combo.color()
         elif 0 <= number < len(self._items):
-            text, image = self._items[number].text, self._items[number].image
+            text, image, color = self._items[number].text, self._items[number].image, self._items[number].color
         else:
             return
-        paint_fill_item(painter, rect, text, image)
+        paint_fill_item(painter, rect, text, image, color)
 
     def _on_area_picked(self, page_index: int, left: float, bottom: float, right: float, top: float) -> None:
         if self.area_pick_state.owner() is not self:
@@ -335,7 +345,7 @@ class FillSignPage(QWidget):
                 else tr("Desenhe ou escolha a imagem antes de marcar a área.")
             )
             return
-        self._add_item(FillItem(page_index, (left, bottom, right, top), text=text, image=image))
+        self._add_item(FillItem(page_index, (left, bottom, right, top), text=text, image=image, color=self.color_combo.color()))
 
     def _on_point_picked(self, page_index: int, geometry, x: float, y: float) -> None:
         """Um clique: o texto (ou a data) começa ali, no tamanho do painel, e a área cresce
@@ -352,11 +362,9 @@ class FillSignPage(QWidget):
             text = text.strip()
             if not ok or not text:
                 return
-        size = self.size_spin.value()
-        width, height = text_width(text, SANS, size) + 1, size / 0.7  # o inverso de `fit_text_size`
-        vx, vy = geometry.user_to_visual(x, y)  # o clique é o começo da linha, na altura do meio dela
-        rect = geometry.visual_rect_to_user((vx, vy - height / 2, vx + width, vy + height / 2))
-        self._add_item(FillItem(page_index, rect, text=text))
+        item = text_item_at(page_index, geometry, x, y, text, self.size_spin.value())
+        item.color = self.color_combo.color()
+        self._add_item(item)
 
     def _add_item(self, item: FillItem) -> None:
         description = item.text or tr(_KINDS[self.kind_combo.currentIndex()])

@@ -4,6 +4,56 @@ O OpenFolio PDF Suite não tem número de versão: há uma só, que recebe atual
 atualização é identificada pela data em que foi publicada e só é instalada se você aceitar,
 depois de ver o que ela traz (o texto de cada uma abaixo é o que aparece no aviso do app).
 
+## Próxima atualização
+
+### Direto na página, sem etapas
+
+O que se faz num papel agora se faz clicando no documento, sem abrir ferramenta, sem marcar
+área e sem "Aplicar". Cada ação já entra no documento (Ctrl+Z desfaz); depois é só salvar.
+
+- Escrever: ligue o botão "T" na barra do documento e clique onde quiser escrever. Perto de uma
+  linha do formulário o texto senta nela; numa caixinha, clicar marca com X e clicar de novo
+  desmarca. Tab e Shift+Tab vão ao campo seguinte e ao anterior.
+- Na caixa de escrever: Shift+Enter quebra a linha e Ctrl + roda do mouse muda o tamanho da
+  letra. A cor e o tamanho ficam no painel Preencher e são guardados.
+- Clique num texto escrito para mudá-lo, ou arraste qualquer marcação para outro lugar.
+- Botão direito na página: "Escrever aqui", "Marcar com X" e "Marcar com ✓" (encaixados na
+  caixinha e do tamanho dela, sem regular nada), "Data de hoje aqui", "Assinar aqui" e
+  "Iniciais aqui". Sem assinatura guardada, abre o quadro para desenhá-la uma vez.
+- Botão direito numa marcação: editar o texto, mudar a cor ou apagar.
+- Botão direito com texto selecionado: realçar, sublinhar ou riscar na hora.
+- Botão direito numa linha do PDF: "Editar este texto" abre a linha numa caixa; Enter troca o
+  texto ali, em negrito se ele era. Como na ferramenta Editar, a página passa a ser uma imagem
+  com o texto novo por cima, e o resto do texto dela deixa de ser pesquisável.
+- Botão direito nas miniaturas: girar, duplicar, inserir uma página em branco, extrair para um
+  novo PDF ou excluir as páginas escolhidas. Arraste um PDF para as miniaturas para juntá-lo
+  ali.
+- Buscar "carimbo" nas ferramentas leva a Anotar, onde fica o carimbo (antes levava à marca
+  d'água).
+
+### Leitura
+
+- Modo noturno: páginas escuras para ler à noite, no menu do modo de exibição. Só a tela
+  muda; o arquivo e a impressão não.
+- Imprimir em tamanho real e 2 ou 4 páginas por folha, em Arquivo > Opções de impressão.
+- O documento volta na rotação da tela em que foi lido (um escaneado de lado).
+- Chinês, japonês e coreano escritos no PDF (texto, carimbo, marca d'água, edição) saem com
+  uma fonte do sistema que os tenha, em vez de quadrados.
+
+### Por dentro
+
+- Desfazer guarda até 50 passos; os mais antigos saem do disco, e desfazer tudo ainda volta ao
+  arquivo aberto. O que se desfez e foi substituído por outra ação também sai do disco.
+- O instalador baixado numa atualização é apagado depois que ela termina.
+- Processar em lote inclui as subpastas, se você quiser, repetindo-as na saída; e processa os
+  PDFs protegidos com a senha informada, que saem protegidos com ela de novo.
+
+### Correção
+
+- As marcações do OpenFolio (realce, nota, caneta, formas, carimbo e o texto escrito) agora saem
+  na impressão também no Acrobat e nos outros leitores. Antes apareciam na tela, mas não eram
+  impressas por eles.
+
 ## 2026-12-01
 
 ### Formulários em papel

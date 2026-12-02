@@ -3,15 +3,20 @@ contínua, busca de texto e preenchimento de formulários."""
 
 import bisect
 import dataclasses
+import os
 import html
 import time
+from collections.abc import Callable
 from pathlib import Path
 
 import pypdfium2 as pdfium
-from PySide6.QtCore import QEvent, QPoint, QPointF, QRectF, QSize, Qt, QTimer, QUrl, Signal
-from PySide6.QtGui import QActionGroup, QColor, QCursor, QDesktopServices, QIcon, QKeySequence, QPainter, QPen, QPixmap, QPolygonF, QShortcut
+import pypdfium2.raw as pdfium_c
+from shiboken6 import isValid
+from PySide6.QtCore import QDate, QEvent, QPoint, QPointF, QRectF, QSize, Qt, QTimer, QUrl, Signal
+from PySide6.QtGui import QActionGroup, QColor, QCursor, QDesktopServices, QIcon, QImage, QKeySequence, QPainter, QPen, QPixmap, QPolygonF, QShortcut
 from PySide6.QtWidgets import (
     QApplication,
+    QDialog,
     QFileDialog,
     QFrame,
     QHBoxLayout,
@@ -29,20 +34,42 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from core.annotations import STAMP_FONT_SIZE, AnnotationSpec, arrow_head, spec_rect, stamp_box, stamp_centered_at
+from core.annotations import (
+    STAMP_FONT_SIZE,
+    AddAnnotations,
+    AnnotationSpec,
+    MoveAnnotation,
+    RecolorAnnotations,
+    RemoveAnnotations,
+    ReplaceWrittenText,
+    arrow_head,
+    place_at,
+    spec_rect,
+    stamp_box,
+)
 from core.base import known_password, remember_password
 from core.document_info import DocumentNotices
 from core.form_fields import FillFormFields, FormWidget
 from core.geometry import PageGeometry
-from core.page_links import PageLink, PageNote, file_destination, linked_pdf_path, page_links, page_notes
-from core.page_text import can_copy_text, char_at, line_range, word_range
+from core.page_links import (
+    PageComment,
+    PageLink,
+    PageNote,
+    comment_at,
+    file_destination,
+    linked_pdf_path,
+    page_links,
+    page_notes,
+)
+from core.page_fields import PaperField, box_at, line_below, paper_fields
+from core.page_text import can_copy_text, char_at, is_bold, line_range, word_range
 from core.progress import PDFIUM_LOCK
 from core.redaction import RedactionRect
 from ui import theme
 from ui.annotation_state import AnnotationState
 from ui.document_session import DocumentSession
 from ui.errors import show_error
-from ui.i18n import tr, tr_message
+from ui.i18n import plural, tr, tr_message
 from ui.area_pick_state import AreaPickState
 from ui.measure_state import MeasureState, format_distance
 from ui.redaction_state import RedactionState
@@ -50,7 +77,9 @@ from ui.preferences import preferences
 from ui.tasks import run_task
 from ui.viewer.document_details import DetailsLoader, read_form_widgets, read_initial_view
 from ui.viewer.layouts import BOOK, CONTINUOUS, DOUBLE, LAYOUTS, SINGLE  # noqa: F401 (LAYOUTS: importado daqui)
+from ui.viewer.markup_bar import COLORS as MARKUP_COLORS
 from ui.viewer.page_canvas import PageCanvas
+from ui.viewer.page_editor import PageEditor
 from ui.viewer.page_renderer import NEARBY, VISIBLE, PageRenderer, PixmapCache
 from ui.viewer.presentation import PresentationWindow
 from ui.viewer.render import logical_size, render_image, to_pixmap
@@ -67,6 +96,7 @@ from ui.viewer.viewer_icons import (
     build_file_icon,
     build_fit_width_icon,
     build_hand_icon,
+    build_write_icon,
     build_more_icon,
     build_next_page_icon,
     build_prev_page_icon,
@@ -84,6 +114,32 @@ _DEFAULT_SCALE = 1.2
 _HIGHLIGHT_COLOR = QColor(255, 235, 59, 110)  # outras ocorrências da busca
 _CURRENT_MATCH_COLOR = QColor(255, 152, 0, 150)  # a ocorrência atual
 _TEXT_SELECTION_COLOR = QColor(33, 150, 243, 90)
+# Realçar, sublinhar e riscar o texto selecionado com o botão direito: as cores de costume.
+_SELECTION_MARK_COLORS = {"highlight": "ffeb3b", "underline": "2196f3", "strikeout": "f44336"}
+_MARKS = ("X", "✓")  # as marcas de caixinha: clicar numa delas no modo Escrever desmarca
+
+
+def _page_total(path: str) -> int:
+    from core.base import open_reader
+
+    return len(open_reader(path).pages)
+
+
+def format_page_list(pages: list[int]) -> str:
+    """"1-3, 5" para as páginas 0, 1, 2 e 4."""
+    runs: list[list[int]] = []
+    for page in sorted(pages):
+        if runs and page == runs[-1][-1] + 1:
+            runs[-1].append(page)
+        else:
+            runs.append([page])
+    return ", ".join(f"{r[0] + 1}-{r[-1] + 1}" if len(r) > 1 else str(r[0] + 1) for r in runs)
+
+
+def _reading_after(visual_rect, x: float, y: float) -> bool:
+    """Se o campo vem depois do ponto na leitura da tela (mais abaixo, ou na mesma faixa e à direita)."""
+    left, _bottom, _right, top = visual_rect
+    return round(top / 4) < round(y / 4) or (round(top / 4) == round(y / 4) and left > x)
 _FORM_FIELD_COLOR = QColor(100, 149, 237, 45)  # campos preenchíveis, como nos leitores de PDF
 _DRAWING_TOOLS = ("highlight", "underline", "strikeout", "note", "ink", "square", "circle", "arrow", "stamp")
 _SHAPE_TOOLS = ("square", "circle", "arrow")
@@ -215,6 +271,16 @@ class PdfViewer(QWidget):
         self._measure_preview_base: QPixmap | None = None
         self._form_widgets: list[FormWidget] = []
         self._field_editor: tuple[QLineEdit | QPlainTextEdit, FormWidget] | None = None
+        # A caixa de escrever na página e o que fazer com o texto dela (Enter ou clicar fora).
+        self._write_editor: tuple[PageEditor, Callable[[str, float], bool]] | None = None
+        self._write_mode = False  # "Escrever": um clique na página abre a caixa ali
+        # Um texto escrito sendo arrastado no modo Escrever: (tela, página, ele, onde apertou).
+        self._written_drag: tuple[QLabel, int, PageComment, QPointF] | None = None
+        # Onde a caixa de escrever abriu (página, campo do formulário em papel ou None, ponto):
+        # o Tab vai dali ao campo seguinte, e `_next_paper` abre depois que a versão nova carrega.
+        self._write_anchor: tuple[int, PaperField | None, tuple[float, float]] | None = None
+        self._next_paper: tuple[int, PaperField] | None = None
+        self._paper: dict[int, list[PaperField]] = {}  # por página: as linhas e caixinhas
         self._links: dict[int, list[PageLink]] = {}  # por página, lidos na primeira vez
         self._notes: dict[int, list[PageNote]] = {}  # idem: os comentários com texto
         self._hover_target: PageLink | PageNote | FormWidget | None = None
@@ -355,6 +421,8 @@ class PdfViewer(QWidget):
         self.thumbnail_list = ThumbnailList(self._renderer)
         self.thumbnail_list.page_selected.connect(self._on_thumbnail_selected)
         self.thumbnail_list.pages_selected.connect(self.session.set_selected_pages)
+        self.thumbnail_list.menu_requested.connect(self._show_pages_menu)
+        self.thumbnail_list.pdfs_dropped.connect(self._insert_pdfs)
         self.side_panel = DocumentSidePanel(self.thumbnail_list)
         self.side_panel.destination_requested.connect(self._jump_to_destination)
         self.side_panel.url_requested.connect(self._open_url)
@@ -524,6 +592,13 @@ class PdfViewer(QWidget):
         self.double_page_action = self._mode_actions[DOUBLE]
         self.book_action = self._mode_actions[BOOK]
         self.single_page_action.setChecked(True)
+        mode_menu.addSeparator()
+        self.night_action = mode_menu.addAction("")
+        self.night_action.setCheckable(True)
+        self.night_action.setChecked(preferences().night_mode())
+        self.night_action.toggled.connect(self.set_night_mode)
+        self._more_actions.append((self.night_action, "Modo noturno (páginas escuras)"))
+        PageCanvas.night = self.night_action.isChecked()
 
         self.fit_button = self._menu_button(build_fit_width_icon(), "Ajuste e rotação", fit_menu)
         self.mode_button = self._menu_button(build_single_page_icon(), "Modo de exibição", mode_menu)
@@ -554,6 +629,12 @@ class PdfViewer(QWidget):
         self.hand_button.setCheckable(True)
         self.hand_button.clicked.connect(self.set_hand_mode)
         layout.addWidget(self.hand_button)
+        self.write_button = self._tool_button(
+            build_write_icon(), "Escrever: clique na página para escrever; num texto escrito, clique para editar ou arraste para mover"
+        )
+        self.write_button.setCheckable(True)
+        self.write_button.clicked.connect(self.set_write_mode)
+        layout.addWidget(self.write_button)
         layout.addStretch()
 
         # Escondido: a coluna da esquerda da aba de documento faz o papel dele.
@@ -576,6 +657,7 @@ class PdfViewer(QWidget):
             self.thumbnails_button,
             search_button,
             self.hand_button,
+            self.write_button,
         ]
         self._retranslate_toolbar_menus()
         return toolbar
@@ -664,7 +746,7 @@ class PdfViewer(QWidget):
 
     def _save_reading_position(self):
         if self._position_path:
-            preferences().set_reading_position(self._position_path, *self._view_position())
+            preferences().set_reading_position(self._position_path, *self._view_position(), rotation=self._view_rotation)
 
     def _reload(self):
         path = self.session.path()
@@ -679,6 +761,7 @@ class PdfViewer(QWidget):
         self._form_widgets = []
         self._geometries = {}
         self._links, self._notes, self._hover_target, self._link_press = {}, {}, None, None
+        self._paper, self._write_anchor = {}, None
         self._pending_hover = None
         self._page_names = {}
         self._stop_search()
@@ -708,9 +791,11 @@ class PdfViewer(QWidget):
         # Um PDF anexado abre de um arquivo temporário, de outro nome a cada vez: nada a lembrar.
         self._position_path = None if self.session.needs_save_as() else self.session.source_path()
         if not same_document:
-            self._view_rotation = 0  # outro documento começa sem rotação da tela
+            # Outro documento: na rotação da tela em que foi lido da última vez (um escaneado de lado).
+            self._view_rotation = preferences().view_rotation(self._position_path) if self._position_path else 0
             self._back, self._forward = [], []
             self._next_field = None
+            self._next_paper = None
         self._search = DocumentSearch(self._document)
         self._matches = []
         self._current_match = -1
@@ -746,7 +831,7 @@ class PdfViewer(QWidget):
         if keep_view is not None:
             if not self._continuous:
                 self._show_view(self._current_page, keep_view[1])
-            if self._next_field:
+            if self._next_field or self._next_paper:
                 self._layout_timer.start()
             return
         self._refit()
@@ -1668,6 +1753,9 @@ class PdfViewer(QWidget):
         self._apply_zoom_anchor()
         if self._next_field:
             self._open_next_field()
+        if self._next_paper is not None:
+            target, self._next_paper = self._next_paper, None
+            self._open_paper_field(*target)
 
     def _apply_single_scroll(self):
         if self._single_scroll is None or self._continuous:
@@ -1885,6 +1973,25 @@ class PdfViewer(QWidget):
         """A ferramenta de mão: arrastar move a página. Links e campos continuam com o clique."""
         self._hand_mode = enabled
         self.hand_button.setChecked(enabled)
+        if enabled and self._write_mode:
+            self.set_write_mode(False)
+        self._update_canvas_cursor()
+
+    def set_night_mode(self, enabled: bool):
+        """Páginas escuras para ler à noite: só a tela muda, o arquivo e a impressão não."""
+        preferences().set_night_mode(enabled)
+        PageCanvas.night = enabled
+        if self.night_action.isChecked() != enabled:
+            self.night_action.setChecked(enabled)
+        for canvas in self._page_labels:
+            canvas.update()
+
+    def set_write_mode(self, enabled: bool):
+        """Escrever: um clique na página abre a caixa de texto ali, sem painel nem área."""
+        self._write_mode = enabled
+        self.write_button.setChecked(enabled)
+        if enabled and self._hand_mode:
+            self.set_hand_mode(False)
         self._update_canvas_cursor()
 
     def _wheel_turns_page(self, delta: int) -> bool:
@@ -1926,6 +2033,41 @@ class PdfViewer(QWidget):
         """O botão direito na página. Quem chama abre o menu."""
         menu = QMenu(self)
         page, x, y = self._page_at(global_point)
+        if self._document is not None and self.session.path() is not None:
+            # O que se faz num papel, direto no clique: sem painel, sem área, sem "Aplicar".
+            point = self._widget_point_to_pdf(page, x, y)
+            hit = self._comment_at(page, point)
+            if hit is not None:
+                if hit.written:
+                    menu.addAction(tr("Editar texto")).triggered.connect(
+                        lambda _checked=False: self._start_editing_written(page, hit)
+                    )
+                colors = menu.addMenu(tr("Cor"))
+                for color, name in MARKUP_COLORS:
+                    colors.addAction(tr(name)).triggered.connect(
+                        lambda _checked=False, c=color: self._recolor_comment(page, hit, c)
+                    )
+                menu.addAction(tr("Apagar")).triggered.connect(lambda _checked=False: self._remove_comment(page, hit))
+                menu.addSeparator()
+            if self._text_selection is not None:
+                for kind, label in (("highlight", "Realçar"), ("underline", "Sublinhar"), ("strikeout", "Riscar")):
+                    menu.addAction(tr(label)).triggered.connect(lambda _checked=False, k=kind: self._mark_selection(k))
+                menu.addSeparator()
+            elif hit is None and (line := self._line_at(page, point)) is not None:
+                menu.addAction(tr("Editar este texto")).triggered.connect(
+                    lambda _checked=False: self._start_editing_page_text(page, *line)
+                )
+            menu.addAction(tr("Escrever aqui")).triggered.connect(
+                lambda _checked=False: self._start_writing(page, x, y)
+            )
+            for mark in _MARKS:
+                menu.addAction(tr("Marcar com {mark}").format(mark=mark)).triggered.connect(
+                    lambda _checked=False, m=mark: self._mark_at(page, x, y, m)
+                )
+            menu.addAction(tr("Data de hoje aqui")).triggered.connect(lambda _checked=False: self._write_today(page, x, y))
+            menu.addAction(tr("Assinar aqui")).triggered.connect(lambda _checked=False: self._sign_at(page, x, y, "signature"))
+            menu.addAction(tr("Iniciais aqui")).triggered.connect(lambda _checked=False: self._sign_at(page, x, y, "initials"))
+            menu.addSeparator()
         link = self._link_at(page, x, y)
         if link is not None:
             menu.addAction(tr("Abrir link") if link.url else self._link_tip(link)).triggered.connect(
@@ -2215,6 +2357,8 @@ class PdfViewer(QWidget):
             return Qt.CursorShape.CrossCursor
         if not self.annotation_state.is_page_active() or self.annotation_state.active_tool() is None:
             # Arrastar move a página ou seleciona texto.
+            if self._write_mode:
+                return Qt.CursorShape.CrossCursor
             return Qt.CursorShape.OpenHandCursor if self._hand_mode else Qt.CursorShape.IBeamCursor
         tool = self.annotation_state.active_tool()
         if tool in _DRAWING_TOOLS:
@@ -2304,7 +2448,7 @@ class PdfViewer(QWidget):
             painter.end()
             self._page_labels[0].setPixmap(preview)
             return
-        if self._selection_start_pdf is not None:
+        if self._selection_start_pdf is not None or self._written_drag is not None:
             self._extend_selection(self._page_labels[0], x, y)
             return
         if self.measure_state.is_page_active() and self._measure_drag_start_pdf is not None:
@@ -2366,7 +2510,7 @@ class PdfViewer(QWidget):
         self._page_labels[0].setPixmap(preview)
 
     def _on_canvas_released(self, x: float, y: float):
-        if self._selection_start_pdf is not None:
+        if self._selection_start_pdf is not None or self._written_drag is not None:
             self._finish_selection(self._page_labels[0], self._current_page, x, y)
             return
         if self.measure_state.is_page_active():
@@ -2467,7 +2611,7 @@ class PdfViewer(QWidget):
         )
         (x0, y0), (x1, y1) = self._drag_start_pdf, end_pdf
         if max(abs(x1 - x0), abs(y1 - y0)) < 3:  # um clique sem arrastar
-            spec.position = stamp_centered_at(self._drag_start_pdf, spec)
+            spec.position = place_at(self._drag_start_pdf, spec)
         else:
             spec.position, spec.scale = stamp_box(self._drag_start_pdf, end_pdf, spec)
         return spec
@@ -2542,6 +2686,13 @@ class PdfViewer(QWidget):
         widget = self._form_widget_at(page_index, point)
         if widget is not None:
             self._edit_form_widget(widget)
+            return
+        if self._write_mode:
+            hit = self._comment_at(page_index, point)
+            if hit is not None:  # arrastar move; só o clique decide ao soltar (`_drop_written`)
+                self._written_drag = (canvas, page_index, hit, QPointF(x, y))
+            else:
+                self._start_writing(page_index, x, y)
             return
         shift = isinstance(canvas, PageCanvas) and canvas.pressed_modifiers & Qt.KeyboardModifier.ShiftModifier
         if shift and not self._hand_mode and self._text_selection is not None and self._selection_anchor is not None:
@@ -2732,6 +2883,9 @@ class PdfViewer(QWidget):
     def _extend_selection(self, canvas: QLabel, x: float, y: float):
         """O arrasto em andamento: a seleção vai até o caractere sob o mouse, que na rolagem pode
         estar em outra página, e a tela acompanha quando o mouse chega à borda."""
+        if self._written_drag is not None:
+            self._preview_written_drag(x, y)
+            return
         if self._selection_start_pdf is None or self._selection_press is None:
             return
         point = QPointF(x, y) + self._canvas_offset(canvas)
@@ -2753,6 +2907,9 @@ class PdfViewer(QWidget):
         return canvas.pixmap_offset() if isinstance(canvas, PageCanvas) else QPointF(0, 0)
 
     def _finish_selection(self, canvas: QLabel, page_index: int, x: float, y: float):
+        if self._written_drag is not None:
+            self._drop_written(x, y)
+            return
         if self._selection_start_pdf is None:
             return
         if self._hand_mode:
@@ -2841,6 +2998,12 @@ class PdfViewer(QWidget):
     def _apply_selection(self, page_index: int, label: QLabel):
         if not isinstance(label, PageCanvas):
             return
+        rects = self._selection_rects_on(page_index)
+        screen = [self._user_rect_to_screen(page_index, rect).normalized() for rect in rects]
+        label.set_selection(screen, _TEXT_SELECTION_COLOR)
+
+    def _selection_rects_on(self, page_index: int) -> list:
+        """Os retângulos (espaço do usuário) do texto selecionado nessa página, guardados."""
         rects = self._selection_rects.get(page_index)
         if rects is None:
             rects = []
@@ -2856,8 +3019,7 @@ class PdfViewer(QWidget):
                         textpage.close()
                         page.close()
             self._selection_rects[page_index] = rects
-        screen = [self._user_rect_to_screen(page_index, rect).normalized() for rect in rects]
-        label.set_selection(screen, _TEXT_SELECTION_COLOR)
+        return rects
 
     def selected_text(self) -> str:
         if self._text_selection is None or self._document is None:
@@ -3075,6 +3237,422 @@ class PdfViewer(QWidget):
             if widget.page_index != self._current_page:
                 self._go_to_page(widget.page_index)
             self._open_field_editor(widget)
+
+    # -- escrever e marcar com o botão direito ---------------------------------------------
+
+    def _open_page_editor(
+        self,
+        page_index: int,
+        rect: QRectF,
+        text: str,
+        font_size: float,
+        commit: Callable[[str, float], bool],
+        multiline: bool = True,
+        resizable: bool = True,
+    ):
+        """A caixa de escrever em `rect` (na tela da página): Enter ou clicar fora entrega o texto
+        e a letra a `commit` (que diz se o documento vai ganhar uma versão); Esc desiste."""
+        self._finish_writing(commit=False)
+        canvas = self._page_labels[page_index if self._continuous else 0]
+        offset = canvas.pixmap_offset() if isinstance(canvas, PageCanvas) else QPointF(0, 0)
+        editor = PageEditor(text, font_size, self._scale, canvas, multiline=multiline, resizable=resizable)
+        editor.setMinimumSize(round(rect.width()), max(round(rect.height()), editor.fontMetrics().height() + 8))
+        editor.move(round(rect.left() + offset.x()), round(rect.center().y() + offset.y() - editor.minimumHeight() / 2))
+        editor.finished.connect(lambda ok: self._finish_writing(commit=ok))
+        editor.tabbed.connect(self._tab_to_paper_field)
+        self._write_editor = (editor, commit)
+        editor.show()
+        editor.setFocus()
+
+    def _finish_writing(self, commit: bool = True) -> bool:
+        """Fecha a caixa; True se o texto foi entregue e o documento vai ganhar uma versão."""
+        if self._write_editor is None:
+            return False
+        (editor, on_commit), self._write_editor = self._write_editor, None
+        if not isValid(editor):  # a página foi redesenhada e levou a caixa junto
+            return False
+        text, size = editor.text(), editor.font_size
+        editor.hide()  # tira o foco, que entregaria de novo; a caixa já não está aberta
+        editor.deleteLater()
+        return bool(commit and on_commit(text, size))
+
+    def _start_writing(self, page_index: int, x: float, y: float):
+        """Escrever no ponto (x, y) da página na tela: numa caixinha, marca; perto de uma linha
+        do formulário, o texto senta nela; senão, começa no clique."""
+        point = self._widget_point_to_pdf(page_index, x, y)
+        geometry = self._page_geometry(page_index)
+        fields = self._paper_fields(page_index)
+        box = box_at(fields, geometry, *point, slack=2)  # um clique logo na borda da caixinha também marca
+        if box is not None:
+            self._mark_box(page_index, box, "X")
+            return
+        line = line_below(fields, geometry, *point)
+        if line is not None:
+            point = self._on_line(page_index, line, geometry.user_to_visual(*point)[0])
+        self._write_from(page_index, point, line)
+
+    def _on_line(self, page_index: int, line: PaperField, visual_x: float | None = None) -> tuple[float, float]:
+        """O ponto (espaço do usuário) onde o texto senta na linha: a base um pouco acima dela."""
+        geometry = self._page_geometry(page_index)
+        left, _bottom, _right, top = geometry.user_rect_to_visual(line.rect)
+        size = preferences().text_size()
+        x = left + 2 if visual_x is None else max(visual_x, left + 2)
+        return geometry.visual_to_user(x, top + 1 + 0.325 * size)  # o meio da linha do texto (core/annotations.py)
+
+    def _write_from(self, page_index: int, point, field: PaperField | None = None):
+        """A caixa começando no ponto (espaço do usuário), na letra das preferências."""
+        size = preferences().text_size()
+        sx, sy = self._geometry(page_index).user_to_screen(point[0], point[1], self._scale)
+        rect = QRectF(sx, sy - size * 0.625 * self._scale, max(160, 240 * self._scale), size * 1.25 * self._scale)
+
+        def commit(text: str, font_size: float) -> bool:
+            if font_size != size:
+                preferences().set_text_size(round(font_size))  # Ctrl + roda vale para os próximos
+            return bool(text) and self._write_at_pdf(page_index, point[0], point[1], text, centered=False, size=font_size)
+
+        self._write_anchor = (page_index, field, point)
+        self._open_page_editor(page_index, rect, "", size, commit)
+
+    def _mark_at(self, page_index: int, x: float, y: float, mark: str):
+        """Um "X" (ou "✓") no ponto da página na tela; numa caixinha, encaixado nela."""
+        point = self._widget_point_to_pdf(page_index, x, y)
+        box = box_at(self._paper_fields(page_index), self._page_geometry(page_index), *point)
+        if box is not None:
+            self._mark_box(page_index, box, mark)
+        else:
+            self._write_at_pdf(page_index, *point, mark, centered=True)
+
+    def _mark_box(self, page_index: int, box: PaperField, mark: str) -> bool:
+        """A marca no centro da caixinha e do tamanho dela, sem precisar regular nada."""
+        left, bottom, right, top = self._page_geometry(page_index).user_rect_to_visual(box.rect)
+        center = ((box.rect[0] + box.rect[2]) / 2, (box.rect[1] + box.rect[3]) / 2)
+        return self._write_at_pdf(page_index, *center, mark, centered=True, size=round((top - bottom) * 0.9, 1))
+
+    def _write_at_pdf(self, page_index: int, x: float, y: float, text: str, centered: bool, size: float | None = None) -> bool:
+        """Grava o texto como texto escrito na página (FreeText de máquina de escrever): depois
+        dá para editar, mover e apagar, e ele sai na impressão."""
+        spec = AnnotationSpec(
+            page_index=page_index,
+            kind="text",
+            text=text,
+            color=preferences().text_color(),
+            font_size=size or preferences().text_size(),
+            # A rotação da página no arquivo (não a da visualização): o texto fica de pé nela.
+            rotation=self._page_geometry(page_index).rotation,
+        )
+        spec.position = place_at((x, y), spec, centered)
+        return self._apply_version(tr("Escrever na página"), lambda source, target: AddAnnotations().run(source, target, [spec]))
+
+    def _write_today(self, page_index: int, x: float, y: float):
+        """A data de hoje no ponto (sentada na linha, se houver uma logo abaixo)."""
+        point = self._widget_point_to_pdf(page_index, x, y)
+        line = line_below(self._paper_fields(page_index), self._page_geometry(page_index), *point)
+        if line is not None:
+            point = self._on_line(page_index, line, self._page_geometry(page_index).user_to_visual(*point)[0])
+        self._write_at_pdf(page_index, *point, QDate.currentDate().toString("dd/MM/yyyy"), centered=False)
+
+    def _sign_at(self, page_index: int, x: float, y: float, kind: str):
+        """A assinatura (ou as iniciais) guardada, centrada no clique; sentada na linha logo abaixo,
+        se houver. Sem nenhuma guardada, abre o quadro para desenhar e guarda."""
+        image = preferences().saved_image(kind)
+        if not image:
+            from ui.pages.fill_sign_page import SignatureDialog  # o quadro de desenhar, só quando usado
+
+            dialog = SignatureDialog(tr("Assinatura" if kind == "signature" else "Iniciais"), self)
+            if dialog.exec() != QDialog.DialogCode.Accepted or dialog.pad.is_empty():
+                return
+            image = dialog.pad.to_png()
+            preferences().set_saved_image(kind, image)
+        picture = QImage.fromData(image)
+        if picture.isNull():
+            return
+        height = preferences().text_size() * (3 if kind == "signature" else 2)
+        width = height * picture.width() / max(1, picture.height())
+        geometry = self._page_geometry(page_index)
+        point = self._widget_point_to_pdf(page_index, x, y)
+        line = line_below(self._paper_fields(page_index), geometry, *point)
+        if line is not None:  # a base da assinatura na linha
+            vx = geometry.user_to_visual(*point)[0]
+            point = geometry.visual_to_user(vx, geometry.user_rect_to_visual(line.rect)[3] + height / 2)
+        spec = AnnotationSpec(
+            page_index=page_index,
+            kind="image",
+            image=image,
+            box=(width, height),
+            text=tr("Assinatura" if kind == "signature" else "Iniciais"),
+            rotation=geometry.rotation,
+        )
+        spec.position = place_at(point, spec)
+        self._apply_version(tr("Assinar"), lambda source, target: AddAnnotations().run(source, target, [spec]))
+
+    def _paper_fields(self, page_index: int) -> list[PaperField]:
+        """As linhas e caixinhas do formulário em papel na página, lidas uma vez por versão."""
+        fields = self._paper.get(page_index)
+        if fields is None:
+            fields = []
+            if self._document is not None:
+                with PDFIUM_LOCK:
+                    page = self._document[page_index]
+                    textpage = page.get_textpage()
+                    try:
+                        fields = paper_fields(page, textpage, self._page_geometry(page_index))
+                    finally:
+                        textpage.close()
+                        page.close()
+            self._paper[page_index] = fields
+        return fields
+
+    def _tab_to_paper_field(self, direction: int):
+        """Tab e Shift+Tab na caixa: entrega o texto e abre a caixa no campo seguinte (ou no
+        anterior) do formulário em papel. Se o texto virou uma versão, abre quando ela carregar."""
+        anchor = self._write_anchor
+        started = self._finish_writing()
+        if anchor is None:
+            return
+        page_index, field, point = anchor
+        fields = self._paper_fields(page_index)
+        geometry = self._page_geometry(page_index)
+        if field is not None and field in fields:
+            position = fields.index(field) + direction
+        else:  # começou fora de um campo: o primeiro depois (ou antes) do ponto, na leitura
+            vx, vy = geometry.user_to_visual(*point)
+            after = [n for n, f in enumerate(fields) if _reading_after(geometry.user_rect_to_visual(f.rect), vx, vy)]
+            position = (after[0] if after else len(fields)) if direction > 0 else (after[0] if after else len(fields)) - 1
+        if not 0 <= position < len(fields):
+            return
+        target = (page_index, fields[position])
+        if started:
+            self._next_paper = target
+        else:
+            self._open_paper_field(*target)
+
+    def _open_paper_field(self, page_index: int, field: PaperField):
+        if field.kind == "line":
+            self._write_from(page_index, self._on_line(page_index, field), field)
+            return
+        rect = self._user_rect_to_screen(page_index, field.rect).normalized()
+
+        def commit(text: str, _size: float) -> bool:
+            return bool(text) and self._mark_box(page_index, field, "X" if text.lower() == "x" else text)
+
+        self._write_anchor = (page_index, field, ((field.rect[0] + field.rect[2]) / 2, (field.rect[1] + field.rect[3]) / 2))
+        self._open_page_editor(page_index, rect.adjusted(-2, -2, 24, 2), "", rect.height() / self._scale * 0.9, commit, False, False)
+
+    def _apply_version(self, title: str, work: Callable[[str, str], object]) -> bool:
+        """`work(arquivo atual, versão nova)` numa tarefa; a versão nova abre no lugar (Ctrl+Z desfaz)."""
+        input_path = self.session.path()
+        if input_path is None:
+            return False
+        output_path = self.session.new_version_path()
+        return run_task(
+            self,
+            title,
+            lambda _progress: work(input_path, output_path),
+            on_success=lambda _result: self._open_filled_version(output_path),
+        )
+
+    def _comment_at(self, page_index: int, point) -> PageComment | None:
+        if self._document is None:
+            return None
+        with PDFIUM_LOCK:
+            page = self._document[page_index]
+            try:
+                return comment_at(page, *point)
+            finally:
+                page.close()
+
+    def _start_editing_written(self, page_index: int, hit: PageComment):
+        """A caixa sobre um texto escrito, com o texto dele: Enter troca; vazio, apaga."""
+        rect = self._user_rect_to_screen(page_index, hit.rect).normalized()
+        lines = hit.content.count("\n") + 1
+        size = rect.height() / self._scale / (1.25 + (lines - 1) * 1.2)  # a caixa do texto escrito (core/annotations.py)
+        first_line = QRectF(rect.left(), rect.top(), rect.width() + 80 * self._scale, size * 1.25 * self._scale)
+
+        def commit(text: str, font_size: float) -> bool:
+            if not text:
+                return self._remove_comment(page_index, hit)
+            if text == hit.content and abs(font_size - size) < 0.5:
+                return False
+            new_size = None if abs(font_size - size) < 0.5 else font_size
+            return self._apply_version(
+                tr("Editar texto"),
+                lambda source, target: ReplaceWrittenText().run(source, target, page_index, hit.index, text, new_size),
+            )
+
+        self._write_anchor = (page_index, None, ((hit.rect[0] + hit.rect[2]) / 2, (hit.rect[1] + hit.rect[3]) / 2))
+        self._open_page_editor(page_index, first_line, hit.content, size, commit)
+
+    def _remove_comment(self, page_index: int, hit: PageComment) -> bool:
+        return self._apply_version(
+            tr("Apagar"), lambda source, target: RemoveAnnotations().run(source, target, [(page_index, hit.index)])
+        )
+
+    def _recolor_comment(self, page_index: int, hit: PageComment, color: str):
+        work: Callable[[str, str], object]
+        if hit.written:
+            work = lambda source, target: ReplaceWrittenText().run(source, target, page_index, hit.index, color=color)  # noqa: E731
+        else:
+            work = lambda source, target: RecolorAnnotations().run(source, target, [(page_index, hit.index)], color)  # noqa: E731
+        self._apply_version(tr("Mudar a cor"), work)
+
+    def _preview_written_drag(self, x: float, y: float):
+        assert self._written_drag is not None
+        canvas, page_index, hit, start = self._written_drag
+        if isinstance(canvas, PageCanvas) and isValid(canvas):
+            rect = self._user_rect_to_screen(page_index, hit.rect).normalized().translated(QPointF(x, y) - start)
+            canvas.set_selection([rect], _TEXT_SELECTION_COLOR)
+
+    def _drop_written(self, x: float, y: float):
+        """Soltou uma marcação no modo Escrever: arrastada, vai para lá. Só clicada: um "X" sai
+        (desmarca a caixinha), um texto escrito abre para editar e as outras deixam escrever ali."""
+        assert self._written_drag is not None
+        (_canvas, page_index, hit, start), self._written_drag = self._written_drag, None
+        if (QPointF(x, y) - start).manhattanLength() <= _LINK_CLICK_SLOP:
+            if hit.written and hit.content in _MARKS:
+                self._remove_comment(page_index, hit)
+            elif hit.written:
+                self._start_editing_written(page_index, hit)
+            else:
+                self._start_writing(page_index, x, y)
+            return
+        x0, y0 = self._widget_point_to_pdf(page_index, start.x(), start.y())
+        x1, y1 = self._widget_point_to_pdf(page_index, x, y)
+        left, bottom, right, top = hit.rect
+        moved = (left + x1 - x0, bottom + y1 - y0, right + x1 - x0, top + y1 - y0)
+        self._apply_version(
+            tr("Mover"), lambda source, target: MoveAnnotation().run(source, target, page_index, hit.index, moved)
+        )
+
+    # -- páginas, pelas miniaturas ---------------------------------------------------------
+
+    def _show_pages_menu(self, pages: list[int], global_point):
+        """O botão direito nas miniaturas: o que se faz com páginas, sem abrir Organizar."""
+        if self._document is None or self.session.path() is None:
+            return
+        menu = QMenu(self)
+        for label, angle in (("Girar à direita", 90), ("Girar à esquerda", -90)):
+            menu.addAction(tr(label)).triggered.connect(lambda _checked=False, a=angle: self._arrange_pages(pages, rotate=a))
+        menu.addAction(tr("Duplicar")).triggered.connect(lambda _checked=False: self._arrange_pages(pages, duplicate=True))
+        menu.addAction(tr("Inserir página em branco depois")).triggered.connect(
+            lambda _checked=False: self._arrange_pages(pages, blank_after=True)
+        )
+        menu.addSeparator()
+        menu.addAction(tr("Extrair para um novo PDF...")).triggered.connect(lambda _checked=False: self._extract_pages(pages))
+        delete = menu.addAction(plural(len(pages), "Excluir a página", "Excluir as {count} páginas"))
+        delete.setEnabled(len(pages) < self._page_count())  # um PDF não fica sem páginas
+        delete.triggered.connect(lambda _checked=False: self._arrange_pages(pages, delete=True))
+        menu.exec(global_point)
+        menu.deleteLater()
+
+    def _arrange_pages(self, pages: list[int], rotate: int = 0, duplicate: bool = False, blank_after: bool = False, delete: bool = False):
+        """Gira, duplica, insere uma em branco depois ou exclui `pages`, numa versão nova."""
+        from core.pages import ArrangePages  # traz o pypdf: só quando usado
+
+        chosen = set(pages)
+        layout: list[tuple[int | None, int]] = []
+        for index in range(self._page_count()):
+            if index in chosen and delete:
+                continue
+            layout.append((index, rotate if index in chosen else 0))
+            if index in chosen and duplicate:
+                layout.append((index, 0))
+            if index == max(chosen) and blank_after:
+                layout.append((None, 0))
+        self._apply_version(tr("Organizar páginas"), lambda source, target: ArrangePages().run(source, target, layout))
+
+    def _extract_pages(self, pages: list[int]):
+        from core.pages import ArrangePages
+
+        source_path = self.session.source_path() or self.session.path() or ""
+        suggestion = str(Path(source_path).with_name(f"{Path(source_path).stem} - {tr('páginas')} {format_page_list(pages)}.pdf"))
+        target, _ = QFileDialog.getSaveFileName(self, tr("Extrair para um novo PDF"), suggestion, tr("PDF") + " (*.pdf)")
+        input_path = self.session.path()
+        if not target or input_path is None:
+            return
+        layout: list[tuple[int | None, int]] = [(index, 0) for index in pages]
+        run_task(self, tr("Extrair páginas"), lambda _progress: ArrangePages().run(input_path, target, layout))
+
+    def _insert_pdfs(self, paths: list[str], at_index: int):
+        """PDFs soltos sobre as miniaturas entram ali, na ordem em que vieram, numa versão só."""
+        from core.pages import InsertPages
+
+        def work(source: str, target: str):
+            current = source
+            for number, path in enumerate(paths):
+                step = target if number == len(paths) - 1 else f"{target}.{number}.pdf"
+                InsertPages().run(current, step, path, at_index + sum(_page_total(p) for p in paths[:number]))
+                if current != source:
+                    os.remove(current)
+                current = step
+
+        self._apply_version(tr("Inserir páginas"), work)
+
+    def _mark_selection(self, kind: str):
+        """Realce, sublinhado ou riscado no texto selecionado, gravados na hora."""
+        if self._text_selection is None:
+            return
+        first_page, _first, last_page, _last = self._text_selection
+        specs = [
+            AnnotationSpec(page_index=index, kind=kind, color=_SELECTION_MARK_COLORS[kind], quads=[tuple(r) for r in rects])
+            for index in range(first_page, last_page + 1)
+            if (rects := self._selection_rects_on(index))
+        ]
+        if specs:
+            self._clear_text_selection()
+            self._apply_version(tr("Marcar o texto"), lambda source, target: AddAnnotations().run(source, target, specs))
+
+    def _line_at(self, page_index: int, point) -> tuple[str, tuple[float, float, float, float], float, bool] | None:
+        """A linha de texto do PDF sob o ponto: (texto, retângulo no espaço do usuário, letra em
+        pt, se é negrito)."""
+        if self._document is None:
+            return None
+        with PDFIUM_LOCK:
+            page = self._document[page_index]
+            textpage = page.get_textpage()
+            try:
+                index = char_at(textpage, point[0], point[1], exact=True)
+                if index is None:
+                    return None
+                start, count = line_range(textpage, index)
+                text = textpage.get_text_range(start, count).strip()
+                rects = [textpage.get_rect(i) for i in range(textpage.count_rects(start, count))]
+                size = pdfium_c.FPDFText_GetFontSize(textpage.raw, index)
+                bold = is_bold(textpage, index)
+            finally:
+                textpage.close()
+                page.close()
+        if not text or not rects:
+            return None
+        rect = (min(r[0] for r in rects), min(r[1] for r in rects), max(r[2] for r in rects), max(r[3] for r in rects))
+        left, bottom, right, top = self._page_geometry(page_index).user_rect_to_visual(rect)
+        if not 3 <= size <= (top - bottom) * 1.6:  # texto com a escala na matriz: a altura da linha diz melhor
+            size = (top - bottom) * 0.85
+        return text, rect, size, bold
+
+    def _start_editing_page_text(self, page_index: int, text: str, rect, size: float, bold: bool = False):
+        """A caixa sobre uma linha do texto do PDF, com o texto dela: Enter cobre a linha e
+        escreve o texto novo no lugar (a página vira imagem com o texto por cima, como na Edição)."""
+        screen = self._user_rect_to_screen(page_index, rect).normalized()
+
+        def commit(new_text: str, _size: float) -> bool:
+            return new_text != text and self._edit_page_text(page_index, rect, size, new_text, bold)
+
+        self._open_page_editor(page_index, screen.adjusted(0, 0, 80 * self._scale, 0), text, size, commit, False, False)
+
+    def _edit_page_text(self, page_index: int, rect, size: float, new_text: str, bold: bool = False) -> bool:
+        from core.edit_text import EditTextArea, TextEditRect  # traz o reportlab: só quando usado
+        from core.fonts import SANS, SANS_BOLD, text_width
+
+        geometry = self._page_geometry(page_index)
+        left, bottom, right, top = geometry.user_rect_to_visual(rect)
+        pad = 0.15 * size
+        # Cobre a linha antiga e cresce para a direita se o texto novo for mais comprido.
+        width = text_width(new_text, SANS_BOLD if bold else SANS, size)
+        visual = (left - 1, bottom - pad, max(right + 1, left + width + 6), top + pad)
+        edit = TextEditRect(
+            page_index, *geometry.visual_rect_to_user(visual), new_text=new_text, font_size=size, font="sans-bold" if bold else "sans"
+        )
+        return self._apply_version(tr("Editar texto"), lambda source, target: EditTextArea().run(source, target, [edit]))
 
     def _fill_form_fields(self, values: dict[str, str]):
         input_path = self.session.path()

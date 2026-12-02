@@ -59,12 +59,28 @@ class PageCanvas(QLabel):
     def _page_position(self, event) -> QPointF:
         return event.position() - self.pixmap_offset()
 
+    # Modo noturno: as cores da página invertidas na hora de pintar (o branco vira preto). Vale
+    # para todas as páginas de todas as abas; a imagem guardada no cache não muda.
+    night = False
+
     def paintEvent(self, event):
         if self.fill_blank:
             paper = QPainter(self)
             paper.fillRect(self.rect(), _PAPER)
             paper.end()
         super().paintEvent(event)
+        if PageCanvas.night:
+            pixmap = self.pixmap()
+            area = (
+                QRectF(self.pixmap_offset(), pixmap.deviceIndependentSize())
+                if pixmap is not None and not pixmap.isNull()
+                else QRectF(self.rect()) if self.fill_blank else None
+            )
+            if area is not None:
+                inverter = QPainter(self)
+                inverter.setCompositionMode(QPainter.CompositionMode.CompositionMode_Difference)
+                inverter.fillRect(area, Qt.GlobalColor.white)
+                inverter.end()
         if self._selection_rects:
             painter = QPainter(self)
             painter.setPen(Qt.PenStyle.NoPen)

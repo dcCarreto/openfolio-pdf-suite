@@ -258,12 +258,12 @@ def test_bigger_stamp_is_saved_with_bigger_box_and_letters(tmp_path):
 def test_frameless_mark_is_only_the_letter_centered_on_the_click(tmp_path):
     # Um "X" para marcar a caixinha de um formulário: sem caixa branca nem borda, que
     # cobririam a caixinha, e centrado no clique, do tamanho escolhido (12 pt de altura).
-    from core.annotations import stamp_centered_at
+    from core.annotations import place_at
 
     path_in, path_out = tmp_path / "doc.pdf", tmp_path / "out.pdf"
     _make_pdf(path_in, "texto")
     spec = AnnotationSpec(page_index=0, kind="stamp", text="X", color="000000", scale=0.3, framed=False)
-    spec.position = stamp_centered_at((100, 200), spec)
+    spec.position = place_at((100, 200), spec)
     left, bottom, right, top = spec_rect(spec)
     assert ((left + right) / 2, (bottom + top) / 2) == pytest.approx((100, 200))
     assert top - bottom == pytest.approx(12) and right - left < 12
@@ -601,3 +601,50 @@ def test_recolor_redraws_or_drops_the_appearance(tmp_path):
     image = _render(recolored)
     assert _count(image, (48, 278, 152, 284), (0, 0, 255)) > 100  # o retângulo foi redesenhado em azul
     assert _count(image, (48, 278, 152, 284), (255, 0, 0)) == 0
+
+
+def test_every_new_annotation_prints(tmp_path):
+    # Sem /F 4 (Print) o Acrobat e a maioria dos leitores mostram a anotação, mas não a imprimem.
+    path_in, path_out = tmp_path / "doc.pdf", tmp_path / "out.pdf"
+    _make_pdf(path_in, "texto")
+    specs = [
+        AnnotationSpec(page_index=0, kind="note", position=(50, 50), text="nota"),
+        AnnotationSpec(page_index=0, kind="ink", points=[(10, 10), (40, 40)]),
+        AnnotationSpec(page_index=0, kind="stamp", position=(100, 100), text="OK"),
+    ]
+    AddAnnotations().run(str(path_in), str(path_out), specs)
+    assert [a.get_object()["/F"] for a in PdfReader(str(path_out)).pages[0]["/Annots"]] == [4, 4, 4]
+
+
+@pytest.mark.parametrize("rotation", [0, 90])
+def test_written_text_is_replaced_where_it_starts_with_the_same_letter(tmp_path, make_text_pdf, rotation):
+    from core.annotations import ReplaceWrittenText, place_at
+    from core.geometry import PageGeometry
+
+    path_in = make_text_pdf("doc.pdf", [(80, 650, "texto")], rotate=rotation)
+    written, replaced = tmp_path / "w.pdf", tmp_path / "r.pdf"
+    spec = AnnotationSpec(page_index=0, kind="text", text="Ana", color="1a3d8f", font_size=10, rotation=rotation)
+    spec.position = place_at((100, 300), spec, centered=False)
+    AddAnnotations().run(str(path_in), str(written), [spec])
+
+    ReplaceWrittenText().run(str(written), str(replaced), 0, 0, "Ana Souza da Silva")
+
+    geometry = PageGeometry.from_pypdf_page(PdfReader(str(written)).pages[0])
+    before = geometry.user_rect_to_visual([float(v) for v in PdfReader(str(written)).pages[0]["/Annots"][0].get_object()["/Rect"]])
+    annotation = PdfReader(str(replaced)).pages[0]["/Annots"][0].get_object()
+    after = geometry.user_rect_to_visual([float(v) for v in annotation["/Rect"]])
+    assert annotation["/Contents"] == "Ana Souza da Silva" and annotation["/IT"] == "/FreeTextTypeWriter"
+    assert after[0] == pytest.approx(before[0]) and after[1] == pytest.approx(before[1])  # começa no mesmo lugar
+    assert after[3] - after[1] == pytest.approx(before[3] - before[1])  # a mesma letra
+    assert after[2] - after[0] > before[2] - before[0]  # a caixa acompanha o texto
+    assert annotation["/F"] == 4 and "0.10" in annotation["/DA"]  # a cor ficou
+
+
+def test_only_written_text_can_be_replaced(tmp_path):
+    from core.annotations import ReplaceWrittenText
+
+    path_in, path_out = tmp_path / "doc.pdf", tmp_path / "out.pdf"
+    _make_pdf(path_in, "texto")
+    AddAnnotations().run(str(path_in), str(path_out), [AnnotationSpec(page_index=0, kind="stamp", position=(9, 9), text="OK")])
+    with pytest.raises(ValueError):
+        ReplaceWrittenText().run(str(path_out), str(tmp_path / "x.pdf"), 0, 0, "novo")

@@ -13,7 +13,7 @@ from pypdf import PdfWriter
 from reportlab.lib.utils import ImageReader
 
 from .base import open_reader, require_valid_page_index, write_pdf
-from .fonts import SANS, register_fonts, text_width
+from .fonts import SANS, draw_text, register_fonts, text_width
 from .geometry import PageGeometry
 from .overlay import materialize_inherited_attributes, visual_overlay
 
@@ -27,6 +27,7 @@ class FillItem:
     rect: tuple[float, float, float, float]  # espaço do usuário do PDF
     text: str = ""
     image: bytes = b""
+    color: str = "000000"  # do texto, em hexadecimal sem "#"
 
 
 def fit_text_size(text: str, width: float, height: float) -> float:
@@ -37,6 +38,18 @@ def fit_text_size(text: str, width: float, height: float) -> float:
     if natural > width > 0:
         size *= width / natural
     return size
+
+
+def text_item_at(
+    page_index: int, geometry: PageGeometry, x: float, y: float, text: str, size: float, centered: bool = False
+) -> FillItem:
+    """O texto escrito num clique em (x, y), no espaço do usuário: na letra `size`, com a área
+    do tamanho do texto (sem encolher). O clique é o começo da linha, na altura do meio dela,
+    ou o centro do texto com `centered` (um "X" numa caixinha). De pé na tela da página."""
+    width, height = text_width(text, SANS, size) + 1, size / 0.7  # o inverso de `fit_text_size`
+    vx, vy = geometry.user_to_visual(x, y)
+    left = vx - width / 2 if centered else vx
+    return FillItem(page_index, geometry.visual_rect_to_user((left, vy - height / 2, left + width, vy + height / 2)), text=text)
 
 
 def _draw_item(canvas, geometry: PageGeometry, item: FillItem) -> None:
@@ -55,9 +68,8 @@ def _draw_item(canvas, geometry: PageGeometry, item: FillItem) -> None:
         )
         return
     size = fit_text_size(item.text, width, height)
-    canvas.setFillColorRGB(0, 0, 0)
-    canvas.setFont(SANS, size)
-    canvas.drawString(left, bottom + (height - size * 0.7) / 2, item.text)
+    canvas.setFillColorRGB(*(int(item.color[i : i + 2], 16) / 255 for i in (0, 2, 4)))
+    draw_text(canvas, left, bottom + (height - size * 0.7) / 2, item.text, SANS, size)
 
 
 class FillAndSign:

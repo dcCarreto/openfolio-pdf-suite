@@ -28,7 +28,7 @@ import pypdfium2 as pdfium
 from pypdf import PdfWriter
 
 from .base import open_reader, require_valid_page_index, write_pdf
-from .fonts import MONO, SANS, SANS_BOLD, register_fonts, wrap_text
+from .fonts import MONO, SANS, SANS_BOLD, draw_text, register_fonts, wrap_text
 from .geometry import Rect
 from .progress import PDFIUM_LOCK, Progress, ensure_progress
 from .rasterize import (
@@ -168,8 +168,7 @@ def _text_drawer(placed):
         for edit, _rect, lines in placed:
             red, green, blue = _hex_to_rgb01(edit.text_color)
             canvas.setFillColorRGB(red, green, blue)
-            canvas.setFont(EDIT_FONTS[edit.font], edit.font_size)
             for text, x, y in lines:
-                canvas.drawString(x, y, text)
+                draw_text(canvas, x, y, text, EDIT_FONTS[edit.font], edit.font_size)
 
     return draw

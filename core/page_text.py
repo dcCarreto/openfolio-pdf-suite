@@ -1,6 +1,8 @@
 """O texto de uma página do ponto de vista de quem lê: qual caractere está sob o mouse e onde
 começam e terminam a palavra e a linha dele (duplo e triplo clique no visualizador)."""
 
+import ctypes
+
 import pypdfium2.raw as pdfium_c
 
 # Do mais justo ao mais folgado: arrastar para a margem ou o fim da linha pega o caractere
@@ -54,6 +56,17 @@ def line_range(textpage, index: int) -> tuple[int, int]:
     if _char(textpage, index) in _LINE_BREAKS:
         return index, 1
     return _span(textpage, index, lambda char: char not in _LINE_BREAKS)
+
+
+def is_bold(textpage, index: int) -> bool:
+    """Se o caractere `index` é negrito: pelo peso da fonte ou, nas fontes padrão sem
+    descritor (Helvetica-Bold), que o pdfium dá com peso 0, pelo nome."""
+    if pdfium_c.FPDFText_GetFontWeight(textpage.raw, index) >= 600:
+        return True
+    size = pdfium_c.FPDFText_GetFontInfo(textpage.raw, index, None, 0, None)
+    name = ctypes.create_string_buffer(max(1, size))
+    pdfium_c.FPDFText_GetFontInfo(textpage.raw, index, name, size, None)
+    return any(word in name.value.lower() for word in (b"bold", b"black", b"heavy"))
 
 
 def _is_word_char(char: str) -> bool:

@@ -8,6 +8,7 @@ resultado de cada arquivo e um relatório em CSV fica na pasta de saída.
 import os
 
 from PySide6.QtWidgets import (
+    QCheckBox,
     QComboBox,
     QHeaderView,
     QLabel,
@@ -64,7 +65,16 @@ class BatchPage(QWidget):
 
         self.input_picker = FilePicker(mode="directory")
         self.input_picker.path_changed.connect(self._update_found)
+        self.subfolders_check = QCheckBox(tr("Incluir as subpastas"))
+        self.subfolders_check.setToolTip(tr("A saída repete as subpastas da entrada"))
+        self.subfolders_check.toggled.connect(self._update_found)
         self.found_label = QLabel()
+        self.protected_password_edit = QLineEdit()
+        self.protected_password_edit.setEchoMode(QLineEdit.EchoMode.Password)
+        self.protected_password_edit.setPlaceholderText(tr("Senha dos PDFs protegidos (se houver)"))
+        self.protected_password_edit.setToolTip(
+            tr("Os PDFs protegidos com esta senha são processados e saem protegidos com ela de novo")
+        )
         self.output_picker = FilePicker(mode="directory")
         output_hint = QLabel(tr('Sem pasta de saída, os arquivos vão para "processados", dentro da pasta de entrada.'))
         output_hint.setWordWrap(True)
@@ -138,7 +148,9 @@ class BatchPage(QWidget):
         layout = QVBoxLayout(self)
         layout.addWidget(QLabel(tr("Pasta com os PDFs:")))
         layout.addWidget(self.input_picker)
+        layout.addWidget(self.subfolders_check)
         layout.addWidget(self.found_label)
+        layout.addWidget(self.protected_password_edit)
         layout.addWidget(QLabel(tr("Pasta de saída:")))
         layout.addWidget(self.output_picker)
         layout.addWidget(output_hint)
@@ -151,8 +163,15 @@ class BatchPage(QWidget):
 
     def _update_found(self) -> None:
         folder = self.input_picker.path()
-        count = len(pdfs_in_folder(folder)) if folder and os.path.isdir(folder) else 0
+        count = len(self._input_paths(folder)) if folder and os.path.isdir(folder) else 0
         self.found_label.setText(plural(count, "1 PDF na pasta.", "{count} PDFs na pasta."))
+
+    def _output_dir(self, folder: str) -> str:
+        return self.output_picker.path() or os.path.join(folder, "processados")
+
+    def _input_paths(self, folder: str) -> list[str]:
+        """Os PDFs a processar: sem os da pasta de saída, quando ela fica dentro da de entrada."""
+        return pdfs_in_folder(folder, self.subfolders_check.isChecked(), skip=self._output_dir(folder))
 
     def _operation(self):
         """A operação escolhida, com as opções lidas agora (na thread da interface)."""
@@ -186,19 +205,23 @@ class BatchPage(QWidget):
         if index == _PROTECT and not self.password_edit.text():
             self.status_label.setText(tr("Digite a senha."))
             return
-        paths = pdfs_in_folder(folder)
+        paths = self._input_paths(folder)
         if not paths:
             self.status_label.setText(tr("Nenhum PDF na pasta escolhida."))
             return
-        output_dir = self.output_picker.path() or os.path.join(folder, "processados")
+        output_dir = self._output_dir(folder)
         operation, suffix = self._operation(), _OPERATIONS[index][1]
+        protected_password = self.protected_password_edit.text()
+        base_dir = folder if self.subfolders_check.isChecked() else None
         clear_passwords(self)
         self.results_table.setRowCount(0)
         self.status_label.clear()
         run_task(
             self,
             tr("Processar em lote"),
-            lambda progress: BatchProcess().run(paths, output_dir, operation, suffix, progress=progress),
+            lambda progress: BatchProcess().run(
+                paths, output_dir, operation, suffix, progress=progress, password=protected_password, base_dir=base_dir
+            ),
             on_success=lambda results: self._show_results(results, output_dir),
         )
 
