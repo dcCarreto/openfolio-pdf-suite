@@ -146,14 +146,22 @@ class Preferences:
         except (TypeError, ValueError, IndexError):
             return None
 
-    def set_reading_position(self, path: str, page: int, fraction: float = 0.0) -> None:
-        """O começo do documento não é guardado: é onde ele abre de qualquer jeito. Os documentos
-        lidos há mais tempo saem da lista, que não cresce sem limite."""
+    def view_rotation(self, path: str) -> int:
+        """A rotação da tela (0, 90, 180 ou 270) em que o documento foi lido da última vez."""
+        position = self._reading_positions().get(os.path.normcase(os.path.abspath(path)))
+        try:
+            return int(position[2]) % 360 if position else 0
+        except (TypeError, ValueError, IndexError):
+            return 0
+
+    def set_reading_position(self, path: str, page: int, fraction: float = 0.0, rotation: int = 0) -> None:
+        """O começo do documento sem rotação não é guardado: é onde ele abre de qualquer jeito. Os
+        documentos lidos há mais tempo saem da lista, que não cresce sem limite."""
         key = os.path.normcase(os.path.abspath(path))
         positions = self._reading_positions()
         positions.pop(key, None)
-        if page > 0 or fraction > 0:
-            positions[key] = [page, round(fraction, 4)]
+        if page > 0 or fraction > 0 or rotation % 360:
+            positions[key] = [page, round(fraction, 4), rotation % 360]
         self._set("viewer/positions", json.dumps(dict(list(positions.items())[-_MAX_POSITIONS:])))
 
     def _reading_positions(self) -> dict[str, list]:
@@ -239,6 +247,31 @@ class Preferences:
 
     def set_text_size(self, size: int) -> None:
         self._set("fill_sign/text_size", size)
+
+    def night_mode(self) -> bool:
+        """Páginas escuras no visualizador (as cores do documento invertidas, só na tela)."""
+        return str(self._get("viewer/night", "false")).lower() == "true"
+
+    def set_night_mode(self, enabled: bool) -> None:
+        self._set("viewer/night", "true" if enabled else "false")
+
+    def print_actual_size(self) -> bool:
+        """Imprimir no tamanho real (100%) em vez de ajustar a página ao papel."""
+        return str(self._get("print/actual_size", "false")).lower() == "true"
+
+    def set_print_actual_size(self, enabled: bool) -> None:
+        self._set("print/actual_size", "true" if enabled else "false")
+
+    def print_per_sheet(self) -> int:
+        """Páginas do documento em cada folha impressa: 1, 2 ou 4."""
+        try:
+            value = int(self._get("print/per_sheet", 1))
+        except (TypeError, ValueError):
+            return 1
+        return value if value in (1, 2, 4) else 1
+
+    def set_print_per_sheet(self, count: int) -> None:
+        self._set("print/per_sheet", count)
 
     def text_color(self) -> str:
         """A cor (hexadecimal, sem "#") do texto escrito com um clique."""

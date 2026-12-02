@@ -7,12 +7,11 @@ import re
 from pypdf import PageObject, PdfWriter
 from reportlab.lib.colors import Color
 from reportlab.lib.utils import ImageReader
-from reportlab.pdfbase.pdfmetrics import stringWidth
 
 from .messages import DOC_PAGES, plural_message
 from .base import open_reader, write_pdf
 from .document import pages_writer
-from .fonts import SANS_BOLD, register_fonts
+from .fonts import SANS_BOLD, draw_text, register_fonts, text_width
 from .geometry import PageGeometry
 from .overlay import materialize_inherited_attributes, visual_overlay
 
@@ -136,7 +135,7 @@ def _drawing(
             item_width = width * image_width
             item_height = item_width * pixel_height / pixel_width
         else:
-            item_width, item_height = stringWidth(text, SANS_BOLD, font_size), font_size * 0.7
+            item_width, item_height = text_width(text, SANS_BOLD, font_size), font_size * 0.7
         # A caixa da marca já girada, para encostar nos cantos sem sair da página.
         angle = math.radians(rotation)
         box_width = abs(item_width * math.cos(angle)) + abs(item_height * math.sin(angle))
@@ -166,7 +165,7 @@ def _drawing(
             if image is not None:
                 canvas.drawImage(image, -item_width / 2, -item_height / 2, item_width, item_height, mask="auto")
             else:
-                canvas.drawCentredString(0, -item_height / 2, text)
+                draw_text(canvas, 0, -item_height / 2, text, SANS_BOLD, font_size, centered=True)
             canvas.restoreState()
 
     return draw

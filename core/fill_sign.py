@@ -13,7 +13,7 @@ from pypdf import PdfWriter
 from reportlab.lib.utils import ImageReader
 
 from .base import open_reader, require_valid_page_index, write_pdf
-from .fonts import SANS, register_fonts, text_width
+from .fonts import SANS, draw_text, register_fonts, text_width
 from .geometry import PageGeometry
 from .overlay import materialize_inherited_attributes, visual_overlay
 
@@ -69,8 +69,7 @@ def _draw_item(canvas, geometry: PageGeometry, item: FillItem) -> None:
         return
     size = fit_text_size(item.text, width, height)
     canvas.setFillColorRGB(*(int(item.color[i : i + 2], 16) / 255 for i in (0, 2, 4)))
-    canvas.setFont(SANS, size)
-    canvas.drawString(left, bottom + (height - size * 0.7) / 2, item.text)
+    draw_text(canvas, left, bottom + (height - size * 0.7) / 2, item.text, SANS, size)
 
 
 class FillAndSign:

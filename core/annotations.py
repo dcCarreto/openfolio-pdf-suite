@@ -33,7 +33,7 @@ from reportlab.lib.utils import ImageReader
 from reportlab.pdfgen import canvas as rl_canvas
 
 from .base import READ, add_object, open_reader, require_valid_page_index, write_pdf
-from .fonts import SANS, SANS_BOLD, register_fonts, text_width
+from .fonts import SANS, SANS_BOLD, draw_text, register_fonts, text_width
 from .geometry import normalize_rect
 from .messages import Message
 from .tabular import write_table
@@ -325,8 +325,7 @@ def _stamp_appearance(
 
         def draw_mark(canvas):
             canvas.setFillColorRGB(r, g, b)
-            canvas.setFont(SANS_BOLD, height)
-            canvas.drawCentredString(width / 2, height * _MARK_BASELINE, text)
+            draw_text(canvas, width / 2, height * _MARK_BASELINE, text, SANS_BOLD, height, centered=True)
 
         return canvas_appearance(writer, width, height, draw_mark)
     margin = 8 * scale
@@ -343,8 +342,7 @@ def _stamp_appearance(
         canvas.setLineWidth(2)
         canvas.rect(1, 1, width - 2, height - 2, stroke=1, fill=0)
         canvas.setFillColorRGB(r, g, b)
-        canvas.setFont(SANS_BOLD, size)
-        canvas.drawString(margin, height / 2 - size / 3, text)
+        draw_text(canvas, margin, height / 2 - size / 3, text, SANS_BOLD, size)
 
     return canvas_appearance(writer, width, height, draw)
 
@@ -465,10 +463,10 @@ def _build_annotation(writer: PdfWriter, spec: AnnotationSpec):
 
         def paint_text(canvas):
             canvas.setFillColorRGB(r, g, b)
-            canvas.setFont(SANS, spec.font_size)
             first = height - spec.font_size * (_TEXT_HEIGHT - _TEXT_BASELINE)  # a base da primeira linha
             for number, line in enumerate(spec.text.split("\n")):
-                canvas.drawString(0.1 * spec.font_size, first - number * spec.font_size * _TEXT_LINE_GAP, line)
+                y = first - number * spec.font_size * _TEXT_LINE_GAP
+                draw_text(canvas, 0.1 * spec.font_size, y, line, SANS, spec.font_size)
 
         appearance = canvas_appearance(writer, width, height, paint_text)
         return _upright_text_annotation(writer, annotation, spec, width, height, appearance, 0)

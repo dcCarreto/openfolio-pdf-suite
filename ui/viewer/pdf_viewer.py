@@ -592,6 +592,13 @@ class PdfViewer(QWidget):
         self.double_page_action = self._mode_actions[DOUBLE]
         self.book_action = self._mode_actions[BOOK]
         self.single_page_action.setChecked(True)
+        mode_menu.addSeparator()
+        self.night_action = mode_menu.addAction("")
+        self.night_action.setCheckable(True)
+        self.night_action.setChecked(preferences().night_mode())
+        self.night_action.toggled.connect(self.set_night_mode)
+        self._more_actions.append((self.night_action, "Modo noturno (páginas escuras)"))
+        PageCanvas.night = self.night_action.isChecked()
 
         self.fit_button = self._menu_button(build_fit_width_icon(), "Ajuste e rotação", fit_menu)
         self.mode_button = self._menu_button(build_single_page_icon(), "Modo de exibição", mode_menu)
@@ -739,7 +746,7 @@ class PdfViewer(QWidget):
 
     def _save_reading_position(self):
         if self._position_path:
-            preferences().set_reading_position(self._position_path, *self._view_position())
+            preferences().set_reading_position(self._position_path, *self._view_position(), rotation=self._view_rotation)
 
     def _reload(self):
         path = self.session.path()
@@ -784,7 +791,8 @@ class PdfViewer(QWidget):
         # Um PDF anexado abre de um arquivo temporário, de outro nome a cada vez: nada a lembrar.
         self._position_path = None if self.session.needs_save_as() else self.session.source_path()
         if not same_document:
-            self._view_rotation = 0  # outro documento começa sem rotação da tela
+            # Outro documento: na rotação da tela em que foi lido da última vez (um escaneado de lado).
+            self._view_rotation = preferences().view_rotation(self._position_path) if self._position_path else 0
             self._back, self._forward = [], []
             self._next_field = None
             self._next_paper = None
@@ -1968,6 +1976,15 @@ class PdfViewer(QWidget):
         if enabled and self._write_mode:
             self.set_write_mode(False)
         self._update_canvas_cursor()
+
+    def set_night_mode(self, enabled: bool):
+        """Páginas escuras para ler à noite: só a tela muda, o arquivo e a impressão não."""
+        preferences().set_night_mode(enabled)
+        PageCanvas.night = enabled
+        if self.night_action.isChecked() != enabled:
+            self.night_action.setChecked(enabled)
+        for canvas in self._page_labels:
+            canvas.update()
 
     def set_write_mode(self, enabled: bool):
         """Escrever: um clique na página abre a caixa de texto ali, sem painel nem área."""

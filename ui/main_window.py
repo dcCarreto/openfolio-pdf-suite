@@ -542,6 +542,19 @@ class MainWindow(QMainWindow):
         self._save_as_action.triggered.connect(self.save_document_as)
         self._print_action = command(file_menu, "file.print", tr("Imprimir..."), "Ctrl+P")
         self._print_action.triggered.connect(self.print_document)
+        print_options = file_menu.addMenu(tr("Opções de impressão"))
+        actual = print_options.addAction(tr("Tamanho real (sem ajustar ao papel)"))
+        actual.setCheckable(True)
+        actual.setChecked(self._preferences.print_actual_size())
+        actual.toggled.connect(self._preferences.set_print_actual_size)
+        print_options.addSeparator()
+        per_sheet = QActionGroup(print_options)
+        for count in (1, 2, 4):
+            action = print_options.addAction(plural(count, "1 página por folha", "{count} páginas por folha"))
+            action.setCheckable(True)
+            action.setChecked(self._preferences.print_per_sheet() == count)
+            action.triggered.connect(lambda _checked=False, c=count: self._preferences.set_print_per_sheet(c))
+            per_sheet.addAction(action)
         self._properties_action = command(file_menu, "file.properties", tr("Propriedades do documento..."), "Ctrl+D")
         self._properties_action.triggered.connect(self.show_document_properties)
         self._recent_menu = file_menu.addMenu(tr("Abrir recente"))
@@ -1111,7 +1124,14 @@ class MainWindow(QMainWindow):
         return run_task(
             doc,
             tr("Imprimir"),
-            lambda progress: print_pages(path, printer, pages, progress),
+            lambda progress: print_pages(
+                path,
+                printer,
+                pages,
+                progress,
+                actual_size=self._preferences.print_actual_size(),
+                per_sheet=self._preferences.print_per_sheet(),
+            ),
             on_success=lambda count: self.statusBar().showMessage(
                 plural(count, "1 página enviada para a impressora.", "{count} páginas enviadas para a impressora."), 8000
             ),
